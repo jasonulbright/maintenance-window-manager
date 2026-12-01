@@ -627,6 +627,43 @@ $script:BgState        = $null
 $script:BgTimer        = $null
 $script:BgGraveyard    = @()
 
+# =============================================================================
+# Site changes off the UI thread (Q-143)
+# =============================================================================
+# A change to the site runs in a runspace of its own behind the work dialog of SuiteCommon (Invoke-SuiteUiWork). The
+# dialog has Cancel. A call that changes the site is never stopped in the middle: when Cancel comes after the call
+# started, the call finishes and the log says so. -ReadOnly work is dropped at once on Cancel.
+$script:SiteActionRunspace = $null
+
+function Invoke-SiteAction {
+    # Runs one site call in the background and returns what the script block put in State['Result']. A failure and a
+    # cancel that stopped the call before it started are thrown, so the caller reports them as before.
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][string]$Message,
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @(),
+        [switch]$ReadOnly,
+        $Owner = $window
+    )
+    if (-not $script:SiteActionRunspace -or $script:SiteActionRunspace.RunspaceStateInfo.State -ne 'Opened') {
+        $script:SiteActionRunspace = New-SuiteBgRunspace -ModulePath (Join-Path $PSScriptRoot 'Module\MaintWindowMgrCommon.psd1') -LogPath $script:ToolLogPath
+    }
+    $work = Invoke-SuiteUiWork -Owner $Owner -Runspace $script:SiteActionRunspace -Title $Title -Message $Message `
+        -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList -ReadOnly:$ReadOnly `
+        -SiteCode ([string]$global:Prefs.SiteCode) -SMSProvider ([string]$global:Prefs.SMSProvider)
+    if ($work.Abandoned -or $work.State['Cancelled']) {
+        $cancelText = if ($work.Abandoned) { 'Cancelled. Nothing was changed.' } else { 'Cancelled before the call to the site. Nothing was changed.' }
+        Add-LogLine ('{0}: {1}' -f $Title, $cancelText)
+        throw $cancelText
+    }
+    if ($work.Error) { throw $work.Error }
+    if ($work.CancelRequested -and -not $ReadOnly) {
+        Add-LogLine ('{0}: Cancel was selected after the call to the site started. The call finished and the change was made.' -f $Title)
+    }
+    return $work.Result
+}
+
 function Initialize-BgRunspace {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Lazy-init; idempotent.')]
     param()
@@ -1282,7 +1319,7 @@ function Show-NewWindowDialog {
             <ContentControl x:Name="scheduleHost" Grid.Row="5"/>
 
             <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                <Button x:Name="btnOk"     Content="$okText" Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
+                <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the maintenance window to the collection on the site." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
                 <Button x:Name="btnCancel" Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
@@ -1391,44 +1428,18 @@ function Show-NewWindowDialog {
         $isEnabled = [bool]$chkWindowEnabled.IsChecked
 
         try {
-            if ($st.Recurrence -eq 'PatchTuesday') {
-                $schedule = New-PatchTuesdaySchedule -OffsetDays $st.PatchTuesdayOffset `
-                    -StartHour $st.Hour -StartMinute $st.Minute `
-                    -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes
-            } else {
-                $schedule = New-WindowSchedule -RecurrenceType $st.Recurrence `
-                    -StartTime $startDt `
-                    -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes `
-                    -DayOfWeek ([System.DayOfWeek]$st.DayOfWeek) `
-                    -WeekOrder $st.WeekOrder `
-                    -DayOfMonth $st.DayOfMonth
+            $values = @{
+                CollectionId = [string]$coll.CollectionID; CollectionName = [string]$coll.Name; Name = $name
+                OriginalName = [string]$script:NewWinOriginalName; IsEdit = [bool]$isEdit; ScheduleState = $st; StartTime = $startDt
+                ApplyTo = $applyTo; IsEnabled = $isEnabled
             }
-            if (-not $schedule) { Add-LogLine 'Schedule creation returned null.'; return }
-
-            if ($isEdit) {
-                $original = [string]$script:NewWinOriginalName
-                if ($original -and $original -ne $name) {
-                    # Rename: ConfigMgr keys windows by name, so a rename is delete + recreate.
-                    Add-LogLine ('Renaming "{0}" -> "{1}" on {2} (delete + recreate)' -f $original, $name, $coll.Name)
-                    $removed = Remove-ManagedMaintenanceWindow -CollectionId $coll.CollectionID -MaintenanceWindowName $original
-                    if (-not $removed) { Add-LogLine 'Rename aborted: failed to remove the old window.'; return }
-                    # The user approved the whole rename above: no second prompt may strand the window.
-                    $created = New-ManagedMaintenanceWindow -CollectionId $coll.CollectionID -Name $name `
-                        -Schedule $schedule -ApplyTo $applyTo -IsEnabled $isEnabled -IsUtc $st.IsUtc -Confirm:$false
-                    if ($null -eq $created) { Add-LogLine 'Rename failed: old window deleted but new one did not create. Check log.'; return }
-                    Add-LogLine ('Renamed and updated "{0}" on {1}' -f $name, $coll.Name)
-                } else {
-                    $updated = Set-ManagedMaintenanceWindow -CollectionId $coll.CollectionID -MaintenanceWindowName $name `
-                        -Schedule $schedule -ApplyTo $applyTo -IsEnabled $isEnabled -IsUtc $st.IsUtc
-                    if (-not $updated) { Add-LogLine 'The window was not updated -- check the log for details. The dialog stays open.'; return }
-                    Add-LogLine ('Updated maintenance window "{0}" on {1}' -f $name, $coll.Name)
+            $saved = Invoke-SiteAction -Owner $dlg -Title $(if ($isEdit) { 'Save Maintenance Window' } else { 'New Maintenance Window' }) `
+                -Message ('Saving the window on {0}...' -f $coll.Name) -ArgumentList $values -ScriptBlock {
+                    param($State, $Values)
+                    $State['Result'] = Save-MwmWindow @Values
                 }
-            } else {
-                $result = New-ManagedMaintenanceWindow -CollectionId $coll.CollectionID -Name $name `
-                    -Schedule $schedule -ApplyTo $applyTo -IsEnabled $isEnabled -IsUtc $st.IsUtc
-                if ($null -eq $result) { Add-LogLine 'Create returned null -- check log for details.'; return }
-                Add-LogLine ('Created maintenance window "{0}" on {1}' -f $name, $coll.Name)
-            }
+            Add-LogLine $saved.Message
+            if (-not $saved.Ok) { return }
             $script:NewWinResult = $true
             $dlg.DialogResult = $true
             $dlg.Close()
@@ -1513,7 +1524,7 @@ function Show-TemplateEditorDialog {
             <ContentControl x:Name="scheduleHost" Grid.Row="4"/>
 
             <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                <Button x:Name="btnOk"     Content="$okText" Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
+                <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the window template file." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
                 <Button x:Name="btnCancel" Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
@@ -1699,7 +1710,7 @@ function Show-ApplyTemplateDialog {
         </StackPanel>
 
         <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button x:Name="btnOk"     Content="Apply"  Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
+            <Button x:Name="btnOk"     Content="Apply" ToolTip="Create the maintenance window from the template on each target collection."  Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
             <Button x:Name="btnCancel" Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
         </StackPanel>
     </Grid>
@@ -1766,7 +1777,17 @@ function Show-ApplyTemplateDialog {
                 TargetCollections = @($script:ApplyTargets)
             }
             if ($override) { $applyParams['WindowNameOverride'] = $override }
-            $results = @(New-WindowFromTemplate @applyParams)
+            $applied = Invoke-SiteAction -Owner $dlg -Title 'Apply Template' -Message ('Creating windows from "{0}"...' -f $tpl.Name) `
+                -ArgumentList $applyParams -ScriptBlock {
+                    param($State, $Values)
+                    [void](New-WindowFromTemplate @Values -State $State)
+                }
+            $results = @($applied | Where-Object { $null -ne $_ })
+            $notRun = @($applyParams.TargetCollections | Select-Object -Skip $results.Count | ForEach-Object { if ($_.Name) { [string]$_.Name } else { [string]$_ } })
+            if ($notRun.Count) {
+                Add-LogLine ('Apply Template cancelled: no window was created on {0} collection(s): {1}' -f $notRun.Count, ($notRun -join ', '))
+                [void](Show-ThemedMessage -Owner $dlg -Title 'Apply Template Cancelled' -Message ("Created on {0} collection(s). Not created on: {1}.`n`nThe created windows stay on their collections." -f @($results | Where-Object { $_.Success }).Count, ($notRun -join ', ')) -Buttons OK -Icon Warn)
+            }
             $okCount  = @($results | Where-Object { $_.Success }).Count
             $failCount = @($results | Where-Object { -not $_.Success }).Count
             Add-LogLine ('Apply Template "{0}": {1} succeeded, {2} failed.' -f $tpl.Name, $okCount, $failCount)
@@ -1807,7 +1828,11 @@ $btnRemoveWindow.Add_Click({
         return
     }
     try {
-        $ok = Remove-ManagedMaintenanceWindow -CollectionId $row.CollectionID -MaintenanceWindowName $row.WindowName
+        $ok = Invoke-SiteAction -Title 'Remove Maintenance Window' -Message ('Removing window {0}...' -f $row.WindowName) `
+            -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName) -ScriptBlock {
+                param($State, $CollectionId, $Name)
+                $State['Result'] = [bool](Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -Confirm:$false)
+            }
         if ($ok) {
             Add-LogLine ('Removed window "{0}" from {1}' -f $row.WindowName, $row.CollectionName)
             Invoke-Refresh
@@ -1859,7 +1884,11 @@ $btnToggleEnabled.Add_Click({
     if (-not $script:IsConnectedFromBg) { Add-LogLine 'Toggle: refresh first to establish a CM connection.'; return }
     $newState = -not $row.IsEnabled
     try {
-        Set-ManagedMaintenanceWindow -CollectionId $row.CollectionID -MaintenanceWindowName $row.WindowName -IsEnabled $newState
+        [void](Invoke-SiteAction -Title 'Toggle Maintenance Window' -Message ('Changing window {0}...' -f $row.WindowName) `
+                -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName), ([bool]$newState) -ScriptBlock {
+                    param($State, $CollectionId, $Name, $Enabled)
+                    Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -IsEnabled $Enabled | Out-Null
+                })
         Add-LogLine ('Toggled "{0}" on {1} -> {2}' -f $row.WindowName, $row.CollectionName, $(if ($newState) { 'Enabled' } else { 'Disabled' }))
         Invoke-Refresh
     } catch {
@@ -2042,6 +2071,11 @@ $btnOptions.Add_Click({ Show-OptionsDialog })
 $global:WindowStatePath = Join-Path $PSScriptRoot 'MaintWindowMgr.windowstate.json'
 
 $window.Add_Closing({
+    param($s, $e)
+    $null = $s
+    # A site change in progress is not cut off: the window stays until the change has reported.
+    if (Test-SuiteUiWorkActive) { $e.Cancel = $true; return }
+    Close-SuiteBgRunspace -Runspace $script:SiteActionRunspace
     Save-WindowState -Window $window -Path $global:WindowStatePath -ExtraState @{ ActiveView = $script:ActiveView }
     Dispose-BgWork
     if ($script:BgRunspace) {

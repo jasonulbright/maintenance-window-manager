@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Run create, edit, rename, delete, enable, disable and apply template in the background behind a progress dialog with Cancel. Cancel of Apply Template stops before the next collection and lists the collections without a window.
+
+### Added
+
+- Tooltips for the dialog buttons that had none.
+
 ## [2026.11.22.0027] - 2026-11-22
 
 ## 1 change: reports and site settings per site

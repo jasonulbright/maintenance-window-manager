@@ -461,3 +461,30 @@ Describe 'Set-BulkWindowEnabled' {
         Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 }
+
+Describe 'Cancel of Apply Template and the one-change save (Q-143)' {
+    BeforeEach {
+        $global:TestLogs.Clear()
+        $script:tpl = [PSCustomObject]@{ Name = 'Night'; RecurrenceType = 'Daily'; StartHour = 2; StartMinute = 30; DurationHours = 3; DurationMinutes = 0; DayOfWeek = 'Friday'; WeekOrder = 'First'; DayOfMonth = 1; RecurCount = 1; WindowType = 'Any'; IsUtc = $false }
+        Mock New-WindowSchedule -ModuleName MaintWindowMgrCommon { 'schedule' }
+        Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $global:Fx.Cancel = $true; [PSCustomObject]@{ Name = $Name } }
+        $global:Fx = @{ Cancel = $false; Progress = ''; Result = $null }
+    }
+
+    It 'creates no window on a further collection after Cancel and keeps the results so far' {
+        $r = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A', 'B', 'C') -State $global:Fx)
+        $r.Count | Should -Be 1
+        @($global:Fx.Result).Count | Should -Be 1
+        Should -Invoke New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+    }
+
+    It 'deletes and creates a renamed window as one change, and says that the old window is gone when the create fails' {
+        Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $null }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'New' -OriginalName 'Old' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match 'old window deleted but new one did not create'
+        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+    }
+}
