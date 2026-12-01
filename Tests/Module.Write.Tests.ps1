@@ -475,7 +475,14 @@ Describe 'Cancel of Apply Template and the one-change save (Q-143)' {
         $r = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A', 'B', 'C') -State $global:Fx)
         $r.Count | Should -Be 1
         @($global:Fx.Result).Count | Should -Be 1
+        $global:Fx.CancelStopped | Should -BeTrue
         Should -Invoke New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+    }
+
+    It 'does not report a cancel when no schedule can be made' {
+        Mock New-WindowSchedule -ModuleName MaintWindowMgrCommon { $null }
+        @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A', 'B') -State $global:Fx).Count | Should -Be 0
+        [bool]$global:Fx['CancelStopped'] | Should -BeFalse
     }
 
     It 'deletes and creates a renamed window as one change, and says that the old window is gone when the create fails' {

@@ -968,6 +968,7 @@ function New-WindowFromTemplate {
     foreach ($coll in $TargetCollections) {
         if (Test-SuiteWorkCancel -State $State) {
             Write-Log "Apply template '$windowName' cancelled after $number of $($TargetCollections.Count) collections" -Level WARN
+            $State['CancelStopped'] = $true
             break
         }
         $number++

@@ -632,7 +632,8 @@ $script:BgGraveyard    = @()
 # =============================================================================
 # A change to the site runs in a runspace of its own behind the work dialog of SuiteCommon (Invoke-SuiteUiWork). The
 # dialog has Cancel. A call that changes the site is never stopped in the middle: when Cancel comes after the call
-# started, the call finishes and the log says so. -ReadOnly work is dropped at once on Cancel.
+# started, the call is not stopped. This function does not know the outcome: the caller reports what changed from the
+# real result. -ReadOnly work is dropped at once on Cancel.
 $script:SiteActionRunspace = $null
 
 function Invoke-SiteAction {
@@ -659,7 +660,7 @@ function Invoke-SiteAction {
     }
     if ($work.Error) { throw $work.Error }
     if ($work.CancelRequested -and -not $ReadOnly) {
-        Add-LogLine ('{0}: Cancel was selected after the call to the site started. The call finished and the change was made.' -f $Title)
+        Add-LogLine ('{0}: Cancel was selected after the call to the site started. The call was not stopped.' -f $Title)
     }
     return $work.Result
 }
@@ -829,13 +830,6 @@ function Invoke-Refresh {
 
             $gridWindows.ItemsSource  = $script:AllWindows
             $gridCoverage.ItemsSource = $script:CoverageRows
-
-            try {
-                [void](Connect-CMSite -SiteCode $global:Prefs.SiteCode -SMSProvider $global:Prefs.SMSProvider)
-            } catch {
-                Write-Log ('UI-thread CM connect failed: {0}' -f $_.Exception.Message) -Level ERROR -Quiet
-                Add-LogLine 'The connection for the actions failed. The log file has the details.'
-            }
 
             Update-Filter
             Update-StatusBarSummary
@@ -1780,16 +1774,25 @@ function Show-ApplyTemplateDialog {
             $applied = Invoke-SiteAction -Owner $dlg -Title 'Apply Template' -Message ('Creating windows from "{0}"...' -f $tpl.Name) `
                 -ArgumentList $applyParams -ScriptBlock {
                     param($State, $Values)
-                    [void](New-WindowFromTemplate @Values -State $State)
+                    $rows = @(New-WindowFromTemplate @Values -State $State)
+                    $State['Result'] = @{ Rows = $rows; CancelStopped = [bool]$State['CancelStopped'] }
                 }
-            $results = @($applied | Where-Object { $null -ne $_ })
-            $notRun = @($applyParams.TargetCollections | Select-Object -Skip $results.Count | ForEach-Object { if ($_.Name) { [string]$_.Name } else { [string]$_ } })
-            if ($notRun.Count) {
+            $results = @($applied.Rows | Where-Object { $null -ne $_ })
+            $doneIds = @($results | ForEach-Object { [string]$_.CollectionID })
+            $notRun = @($applyParams.TargetCollections | Where-Object { $doneIds -notcontains [string]$_.CollectionID } | ForEach-Object { if ($_.Name) { [string]$_.Name } else { [string]$_.CollectionID } })
+            if ($notRun.Count -and $applied.CancelStopped) {
                 Add-LogLine ('Apply Template cancelled: no window was created on {0} collection(s): {1}' -f $notRun.Count, ($notRun -join ', '))
                 [void](Show-ThemedMessage -Owner $dlg -Title 'Apply Template Cancelled' -Message ("Created on {0} collection(s). Not created on: {1}.`n`nThe created windows stay on their collections." -f @($results | Where-Object { $_.Success }).Count, ($notRun -join ', ')) -Buttons OK -Icon Warn)
             }
             $okCount  = @($results | Where-Object { $_.Success }).Count
             $failCount = @($results | Where-Object { -not $_.Success }).Count
+            if ($notRun.Count -and -not $applied.CancelStopped) {
+                # No result and no Cancel: the run failed for these collections.
+                $failCount += $notRun.Count
+                Write-Log ('Apply Template "{0}" made no window on: {1}' -f $tpl.Name, ($notRun -join ', ')) -Level ERROR -Quiet
+                Add-LogLine ('Apply Template failed: no window was created on {0} collection(s): {1}. The log file has the details.' -f $notRun.Count, ($notRun -join ', '))
+                [void](Show-ThemedMessage -Owner $dlg -Title 'Apply Template Failed' -Message ("Created on {0} collection(s). Not created on: {1}.`n`nThe log file has the details." -f $okCount, ($notRun -join ', ')) -Buttons OK -Icon Error)
+            }
             Add-LogLine ('Apply Template "{0}": {1} succeeded, {2} failed.' -f $tpl.Name, $okCount, $failCount)
             foreach ($r in $results | Where-Object { -not $_.Success }) {
                 Write-Log ('Apply Template "{0}" failed on {1}: {2}' -f $tpl.Name, $r.CollectionName, $r.Error) -Level ERROR -Quiet
@@ -1837,6 +1840,7 @@ $btnRemoveWindow.Add_Click({
             Add-LogLine ('Removed window "{0}" from {1}' -f $row.WindowName, $row.CollectionName)
             Invoke-Refresh
         }
+        else { Add-LogLine ('Window "{0}" on {1} was not removed. The log file has the details.' -f $row.WindowName, $row.CollectionName) }
     } catch {
         Write-Log ('Remove failed: {0}' -f $_.Exception.Message) -Level ERROR -Quiet
         Add-LogLine 'Remove failed. The log file has the details.'
@@ -1884,12 +1888,13 @@ $btnToggleEnabled.Add_Click({
     if (-not $script:IsConnectedFromBg) { Add-LogLine 'Toggle: refresh first to establish a CM connection.'; return }
     $newState = -not $row.IsEnabled
     try {
-        [void](Invoke-SiteAction -Title 'Toggle Maintenance Window' -Message ('Changing window {0}...' -f $row.WindowName) `
-                -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName), ([bool]$newState) -ScriptBlock {
-                    param($State, $CollectionId, $Name, $Enabled)
-                    Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -IsEnabled $Enabled | Out-Null
-                })
-        Add-LogLine ('Toggled "{0}" on {1} -> {2}' -f $row.WindowName, $row.CollectionName, $(if ($newState) { 'Enabled' } else { 'Disabled' }))
+        $ok = Invoke-SiteAction -Title 'Toggle Maintenance Window' -Message ('Changing window {0}...' -f $row.WindowName) `
+            -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName), ([bool]$newState) -ScriptBlock {
+                param($State, $CollectionId, $Name, $Enabled)
+                $State['Result'] = [bool](Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -IsEnabled $Enabled)
+            }
+        if ($ok) { Add-LogLine ('Toggled "{0}" on {1} -> {2}' -f $row.WindowName, $row.CollectionName, $(if ($newState) { 'Enabled' } else { 'Disabled' })) }
+        else { Add-LogLine ('Window "{0}" on {1} was not changed. The log file has the details.' -f $row.WindowName, $row.CollectionName) }
         Invoke-Refresh
     } catch {
         Write-Log ('Toggle failed: {0}' -f $_.Exception.Message) -Level ERROR -Quiet
