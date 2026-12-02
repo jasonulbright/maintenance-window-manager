@@ -119,7 +119,14 @@ BeforeAll {
                 try {
                     switch ($name) {
                         'Show-ConfirmDialog' { [void](Show-ConfirmDialog -Title 'Remove Maintenance Window' -Message 'Permanently delete the window?' -Owner $main) }
+                        'Show-ThemedMessage' { [void](Show-ThemedMessage -Owner $main -Title 'Apply Template Cancelled' -Message 'Created on 1 collection(s).' -Buttons OK -Icon Warn) }
                         'Show-CollectionPickerDialog' { [void](Show-CollectionPickerDialog -Owner $main -Collections $collections -Folders $folders -Title 'Pick Target Collection' -IncludeBuiltIn $false) }
+                        'Invoke-SuiteUiWork' {
+                            # The work dialog of a site action: read-only work, so the close of the measurement drops it at once.
+                            $workRunspace = New-SuiteBgRunspace -ModulePath (Join-Path $Root 'Lib\SuiteCommon\SuiteCommon.psd1')
+                            try { [void](Invoke-SuiteUiWork -Owner $main -Runspace $workRunspace -ReadOnly -Title 'Site Work' -Message 'Working...' -ScriptBlock { param($State) $null = $State; Start-Sleep -Seconds 30 }) }
+                            finally { Close-SuiteBgRunspace -Runspace $workRunspace }
+                        }
                         default { $timer.Stop(); $holder.Error = 'no recipe for ' + $name }
                     }
                 }

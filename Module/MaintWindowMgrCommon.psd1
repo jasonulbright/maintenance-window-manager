@@ -37,6 +37,7 @@
         'Save-WindowTemplate'
         'Remove-WindowTemplate'
         'New-WindowFromTemplate'
+        'Save-MwmWindow'
 
         # Bulk Operations
         'Import-MaintenanceWindowsCsv'

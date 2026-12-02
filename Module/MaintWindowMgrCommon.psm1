@@ -920,7 +920,9 @@ function New-WindowFromTemplate {
     param(
         [Parameter(Mandatory)]$Template,
         [Parameter(Mandatory)][array]$TargetCollections,
-        [string]$WindowNameOverride
+        [string]$WindowNameOverride,
+        # The State of the work dialog: Cancel stops before the next target. The results so far are in State['Result'].
+        [System.Collections.IDictionary]$State
     )
 
     $results = [System.Collections.ArrayList]::new()
@@ -961,7 +963,16 @@ function New-WindowFromTemplate {
         default               { 'Any' }
     }
 
+    if ($State) { $State['Result'] = $results }
+    $number = 0
     foreach ($coll in $TargetCollections) {
+        if (Test-SuiteWorkCancel -State $State) {
+            Write-Log "Apply template '$windowName' cancelled after $number of $($TargetCollections.Count) collections" -Level WARN
+            $State['CancelStopped'] = $true
+            break
+        }
+        $number++
+        if ($State) { $State['Progress'] = ('Creating window {0} of {1}. Cancel stops before the next collection.' -f $number, $TargetCollections.Count) }
         $collId   = if ($coll.CollectionID) { $coll.CollectionID } else { $coll }
         $collName = if ($coll.Name) { $coll.Name } else { $collId }
 
@@ -1079,6 +1090,67 @@ function Import-MaintenanceWindowsCsv {
     }
 
     return $preview
+}
+
+function Save-MwmWindow {
+    <#
+    .SYNOPSIS
+        Creates, updates or renames one maintenance window as one change: the work of the New and Edit Window dialog.
+    .DESCRIPTION
+        ConfigMgr keys a window by its name, so a rename deletes the old window and creates the new one. The two calls
+        run together: nothing stops between them, and a failure after the delete says that the old window is gone.
+    .OUTPUTS
+        Ok and Message. Ok is false when the dialog must stay open (nothing changed) or when the rename lost the window.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='The dialog button is the confirmation.')]
+    param(
+        [Parameter(Mandatory)][string]$CollectionId,
+        [Parameter(Mandatory)][string]$CollectionName,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$OriginalName,
+        [switch]$IsEdit,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$ScheduleState,
+        [Parameter(Mandatory)][datetime]$StartTime,
+        [string]$ApplyTo = 'Any',
+        [bool]$IsEnabled = $true
+    )
+    $st = $ScheduleState
+    if ($st.Recurrence -eq 'PatchTuesday') {
+        $schedule = New-PatchTuesdaySchedule -OffsetDays $st.PatchTuesdayOffset `
+            -StartHour $st.Hour -StartMinute $st.Minute `
+            -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes
+    } else {
+        # The editor names the first choice 'One-time'. The schedule layer names it 'OneTime'.
+        $recurrenceType = if ($st.Recurrence -eq 'One-time') { 'OneTime' } else { $st.Recurrence }
+        $schedule = New-WindowSchedule -RecurrenceType $recurrenceType `
+            -StartTime $StartTime `
+            -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes `
+            -DayOfWeek ([System.DayOfWeek]$st.DayOfWeek) `
+            -WeekOrder $st.WeekOrder `
+            -DayOfMonth $st.DayOfMonth
+    }
+    if (-not $schedule) { return @{ Ok = $false; Message = 'Schedule creation returned null.' } }
+
+    if (-not $IsEdit) {
+        $result = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc
+        if ($null -eq $result) { return @{ Ok = $false; Message = 'Create returned null -- check log for details.' } }
+        return @{ Ok = $true; Message = ('Created maintenance window "{0}" on {1}' -f $Name, $CollectionName) }
+    }
+    if ($OriginalName -and $OriginalName -ne $Name) {
+        Write-Log ('Renaming "{0}" -> "{1}" on {2} (delete + recreate)' -f $OriginalName, $Name, $CollectionName)
+        $removed = Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $OriginalName -Confirm:$false
+        if (-not $removed) { return @{ Ok = $false; Message = 'Rename aborted: failed to remove the old window.' } }
+        # The user approved the whole rename: no second prompt may strand the window.
+        $created = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -Confirm:$false
+        if ($null -eq $created) { return @{ Ok = $false; Message = 'Rename failed: old window deleted but new one did not create. Check log.' } }
+        return @{ Ok = $true; Message = ('Renamed and updated "{0}" on {1}' -f $Name, $CollectionName) }
+    }
+    $updated = Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name `
+        -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc
+    if (-not $updated) { return @{ Ok = $false; Message = 'The window was not updated -- check the log for details. The dialog stays open.' } }
+    return @{ Ok = $true; Message = ('Updated maintenance window "{0}" on {1}' -f $Name, $CollectionName) }
 }
 
 function Copy-MaintenanceWindowToCollections {

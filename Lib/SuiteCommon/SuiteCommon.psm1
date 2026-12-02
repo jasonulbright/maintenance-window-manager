@@ -1205,6 +1205,301 @@ function Start-SuiteSiteWatch {
 }
 #endregion
 
+#region Handoff files (H-1)
+# One small file per handoff kind in sites\<SITE>\handoff\<kind>.json. One producer writes it, one consumer reads it.
+# See docs\reference\handoff-contract.md. The header fields (Producer, CreatedUtc, Site and the schema version and kind)
+# let a consumer show the source and the age of the data and refuse a file that it does not know.
+
+$script:SuiteHandoffForbiddenNames = 'token|secret|password|apikey|credential|webhook'
+$script:SuiteHandoffTooDeep = '(nesting deeper than 12 levels)'
+
+function Get-SuiteHandoffPath {
+    <#
+    .SYNOPSIS
+        Returns the path of the handoff file of a kind for a site: <site folder>\handoff\<kind>.json. Creates nothing.
+    .PARAMETER SiteCode
+        The site folder name (AB1 or AB1~2).
+    .PARAMETER Kind
+        The handoff kind, lower case letters, digits and hyphens, for example ring-plan.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$SiteCode,
+        [Parameter(Mandatory)][string]$Kind,
+        [string]$DataRoot
+    )
+    if (-not (Test-SuiteSitePathSegment -Value $Kind)) { throw "Invalid handoff kind: '$Kind'." }
+    # con.json, nul.json and the like are Windows device names, not files.
+    if ($Kind -match '^(con|prn|aux|nul|com[0-9]|lpt[0-9])$') { throw "Invalid handoff kind: '$Kind'." }
+    $args2 = @{ SiteCode = $SiteCode; Area = 'handoff' }
+    if ($DataRoot) { $args2['DataRoot'] = $DataRoot }
+    # One native full path: a relative or PSDrive DataRoot resolves the same way for the PowerShell cmdlets and for System.IO.
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path (Get-SuiteSiteFolder @args2) ($Kind + '.json')))
+}
+
+function Find-SuiteHandoffForbiddenName {
+    # Returns the first property name in a parsed JSON tree that names a secret, else $null. A subtree that nests deeper
+    # than 12 levels is not scanned, so it returns SuiteHandoffTooDeep: the caller refuses the text.
+    param($Node, [int]$Depth = 0)
+    if ($null -eq $Node) { return $null }
+    if ($Node -is [string] -or $Node -is [ValueType]) { return $null }
+    if ($Depth -gt 12) { return $script:SuiteHandoffTooDeep }
+    if ($Node -is [System.Collections.IEnumerable]) {
+        foreach ($item in $Node) {
+            $hit = Find-SuiteHandoffForbiddenName -Node $item -Depth ($Depth + 1)
+            if ($hit) { return $hit }
+        }
+        return $null
+    }
+    foreach ($p in $Node.PSObject.Properties) {
+        if ($p.Name -match $script:SuiteHandoffForbiddenNames) { return $p.Name }
+        $hit = Find-SuiteHandoffForbiddenName -Node $p.Value -Depth ($Depth + 1)
+        if ($hit) { return $hit }
+    }
+    return $null
+}
+
+function Test-SuiteJsonRootObject {
+    # True when the JSON text starts with an object. ConvertFrom-Json on PowerShell 7 turns a one-element array into its
+    # element, so the shape of the root is read from the text before the parse result is used.
+    param([AllowEmptyString()][string]$Text)
+    return $Text.TrimStart([char]0xFEFF, ' ', "`t", "`r", "`n").StartsWith('{', [StringComparison]::Ordinal)
+}
+
+function Write-SuiteHandoff {
+    <#
+    .SYNOPSIS
+        Writes the JSON text of a handoff file for a site, through a temp file and a swap. Returns Ok, Path and Message. Never throws.
+    .DESCRIPTION
+        The text must be a JSON object. The writer refuses text that has a property whose name holds token, secret, password,
+        apikey, credential or webhook. The file is UTF-8 with no byte order mark. The previous file stays whole when the
+        write fails. The file is overwritten at each run: one file per kind, no history.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Writes one handoff file through a temp file; the caller names the file.')]
+    param(
+        [Parameter(Mandatory)][string]$SiteCode,
+        [Parameter(Mandatory)][string]$Kind,
+        [Parameter(Mandatory)][string]$Json,
+        [string]$DataRoot
+    )
+    $result = [pscustomobject]@{ Ok = $false; Path = ''; Message = '' }
+    $temp = $null
+    try {
+        $path = Get-SuiteHandoffPath -SiteCode $SiteCode -Kind $Kind -DataRoot $DataRoot
+        $result.Path = $path
+        $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $parsed -or $parsed -is [System.Array] -or $parsed -is [string] -or $parsed -is [ValueType] -or -not (Test-SuiteJsonRootObject -Text $Json)) { $result.Message = 'The handoff text is not a JSON object.'; return $result }
+        $bad = Find-SuiteHandoffForbiddenName -Node $parsed
+        if ($bad -eq $script:SuiteHandoffTooDeep) { $result.Message = 'The handoff text nests deeper than 12 levels, so it cannot be checked for secrets. Nothing was written.'; return $result }
+        if ($bad) { $result.Message = "The handoff text has the property '$bad', which may hold a secret. Nothing was written."; return $result }
+        $dir = Split-Path -Path $path -Parent
+        if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop) }
+        $temp = '{0}.{1}.tmp' -f $path, [guid]::NewGuid().ToString('N')
+        [IO.File]::WriteAllBytes($temp, (New-Object System.Text.UTF8Encoding($false)).GetBytes($Json))
+        if (Test-Path -LiteralPath $path -PathType Leaf) { [IO.File]::Replace($temp, $path, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $path) }
+        $temp = $null
+        $result.Ok = $true
+        $result.Message = 'Written.'
+    }
+    catch { $result.Message = $_.Exception.Message }
+    finally { if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue } }
+    return $result
+}
+
+function ConvertTo-SuiteStaleHours {
+    <#
+    .SYNOPSIS
+        Turns the stale limit of the user (a number and the unit hours or days) into hours. A value that is not valid gives the default (72 hours).
+    #>
+    [CmdletBinding()]
+    [OutputType([double])]
+    param($Value, [string]$Unit = 'days', [double]$Default = 72)
+    $n = 0
+    if (-not [int]::TryParse(([string]$Value).Trim(), [ref]$n)) { return $Default }
+    if ($n -lt 1 -or $n -gt 9999) { return $Default }
+    switch (([string]$Unit).Trim().ToLowerInvariant()) {
+        'hours' { return [double]$n }
+        'days'  { return [double]($n * 24) }
+        default { return $Default }
+    }
+}
+
+function Format-SuiteAge {
+    <#
+    .SYNOPSIS
+        Returns the age as text: "under 1 minute old", "5 minutes old", "3 hours old", "2 days old". A negative age gives "dated in the future".
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][timespan]$Age)
+    if ($Age.TotalSeconds -lt -60) { return 'dated in the future' }
+    $minutes = [math]::Floor($Age.TotalMinutes)
+    if ($minutes -lt 1) { return 'under 1 minute old' }
+    if ($minutes -lt 60) { return ('{0} minute{1} old' -f $minutes, $(if ($minutes -eq 1) { '' } else { 's' })) }
+    $hours = [math]::Floor($Age.TotalHours)
+    if ($hours -lt 48) { return ('{0} hour{1} old' -f $hours, $(if ($hours -eq 1) { '' } else { 's' })) }
+    $days = [math]::Floor($Age.TotalDays)
+    return ('{0} days old' -f $days)
+}
+
+function Get-SuiteDataAge {
+    <#
+    .SYNOPSIS
+        Returns the age of data created at a UTC time: Age, AgeText, IsStale (older than the limit, or dated in the future) and IsFuture.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][datetime]$CreatedUtc,
+        [double]$StaleAfterHours = 72,
+        [datetime]$NowUtc
+    )
+    if (-not $PSBoundParameters.ContainsKey('NowUtc')) { $NowUtc = [datetime]::UtcNow }
+    $age = $NowUtc.ToUniversalTime() - $CreatedUtc.ToUniversalTime()
+    $future = $age.TotalSeconds -lt -60
+    return [pscustomobject]@{
+        Age      = $age
+        AgeText  = (Format-SuiteAge -Age $age)
+        IsStale  = ($future -or $age.TotalHours -gt $StaleAfterHours)
+        IsFuture = $future
+    }
+}
+
+function ConvertFrom-SuiteHandoffJson {
+    # Parses JSON text. PowerShell 7 turns an ISO date string into a [datetime]. -DateKind String (7.5 and later) keeps the text.
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    if ($null -eq $script:SuiteJsonHasDateKind) { $script:SuiteJsonHasDateKind = [bool](Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind') }
+    if ($script:SuiteJsonHasDateKind) { return ($Text | ConvertFrom-Json -DateKind String -ErrorAction Stop) }
+    return ($Text | ConvertFrom-Json -ErrorAction Stop)
+}
+
+function ConvertFrom-SuiteUtcText {
+    # Parses yyyy-MM-ddTHH:mm:ssZ. Returns a UTC [datetime] or $null. A [datetime] value (PowerShell 7 parsed it) counts when its kind is known.
+    param($Value)
+    if ($Value -is [datetime]) {
+        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return $null }
+        return $Value.ToUniversalTime()
+    }
+    $Text = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $d = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    if ([datetime]::TryParseExact($Text.Trim(), "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { return $d }
+    return $null
+}
+
+function Read-SuiteHandoff {
+    <#
+    .SYNOPSIS
+        Reads and checks a handoff file. Returns the header fields, the age and the parsed data. Never throws.
+    .DESCRIPTION
+        Status is Ok, Missing, Unreadable, Malformed, WrongKind, TooNew or NoDate. Only Ok carries Data. A file with a
+        schema version above -KnownSchemaVersion is refused (TooNew) and the message names the file and both versions.
+        A file with no valid CreatedUtc is refused (NoDate): its age is not known, so it is not trusted.
+        A stale file is flagged (IsStale) and not refused. A file for another site than -ActiveSite is flagged (SiteMismatch).
+        The header is read by name without regard to case: schemaVersion or SchemaVersion, kind or Format, producer or Producer
+        (name, version), createdUtc or CreatedUtc, and site.siteCode, Site.SiteCode or UpdatePlanner.SiteCode.
+    .PARAMETER ExpectedKind
+        The kind or format text that the file must carry, for example SuiteRingPlan.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$ExpectedKind,
+        [int]$KnownSchemaVersion = 1,
+        [double]$StaleAfterHours = 72,
+        [string]$ActiveSite,
+        [datetime]$NowUtc
+    )
+    if (-not $PSBoundParameters.ContainsKey('NowUtc')) { $NowUtc = [datetime]::UtcNow }
+    $r = [pscustomobject]@{
+        Status = 'Missing'; Message = ''; Path = $Path; FileName = (Split-Path -Path $Path -Leaf)
+        Kind = ''; SchemaVersion = 0; ProducerName = ''; ProducerVersion = ''; SiteCode = ''
+        CreatedUtc = $null; Age = $null; AgeText = ''; IsStale = $false; SiteMismatch = $false; Data = $null
+    }
+    # One native full path for the check and the read: Test-Path uses the location of the runspace, System.IO the one of the process.
+    $fullPath = $Path
+    try { $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { $null = $_ }
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { $r.Message = ('The file {0} does not exist.' -f $r.FileName); return $r }
+    try { $raw = [IO.File]::ReadAllText($fullPath, [Text.Encoding]::UTF8) }
+    catch { $r.Status = 'Unreadable'; $r.Message = ('The file {0} could not be read.' -f $r.FileName); return $r }
+    try { $data = ConvertFrom-SuiteHandoffJson -Text $raw }
+    catch { $r.Status = 'Malformed'; $r.Message = ('The file {0} is not valid JSON.' -f $r.FileName); return $r }
+    if ($null -eq $data -or $data -is [System.Array] -or $data -is [string] -or $data -is [ValueType] -or -not (Test-SuiteJsonRootObject -Text $raw)) {
+        $r.Status = 'Malformed'; $r.Message = ('The file {0} is not a JSON object.' -f $r.FileName); return $r
+    }
+    $kind = ''
+    foreach ($n in 'kind', 'Format') { $p = $data.PSObject.Properties[$n]; if ($p -and $p.Value) { $kind = [string]$p.Value; break } }
+    $r.Kind = $kind
+    $ver = 0
+    $verShown = $null
+    foreach ($n in 'schemaVersion', 'SchemaVersion') {
+        $p = $data.PSObject.Properties[$n]
+        if ($p -and $null -ne $p.Value) {
+            $verText = ([string]$p.Value).Trim()
+            # A whole number above Int32 is a newer schema, not a missing one.
+            if (-not [int]::TryParse($verText, [ref]$ver) -and $verText -match '^[0-9]+$') { $ver = [int]::MaxValue; $verShown = $verText }
+            break
+        }
+    }
+    $r.SchemaVersion = $ver
+    $prod = $null
+    foreach ($n in 'producer', 'Producer') { $p = $data.PSObject.Properties[$n]; if ($p -and $p.Value) { $prod = $p.Value; break } }
+    if ($prod) {
+        $pn = $prod.PSObject.Properties['name']; if ($pn) { $r.ProducerName = [string]$pn.Value }
+        $pv = $prod.PSObject.Properties['version']; if ($pv) { $r.ProducerVersion = [string]$pv.Value }
+    }
+    $siteCode = ''
+    foreach ($pair in @(@('site', 'siteCode'), @('Site', 'SiteCode'), @('UpdatePlanner', 'SiteCode'))) {
+        $holder = $data.PSObject.Properties[$pair[0]]
+        if ($holder -and $holder.Value) { $sp = $holder.Value.PSObject.Properties[$pair[1]]; if ($sp -and $sp.Value) { $siteCode = ([string]$sp.Value).ToUpperInvariant(); break } }
+    }
+    $r.SiteCode = $siteCode
+    if ($ExpectedKind -and $kind -ne $ExpectedKind) {
+        $r.Status = 'WrongKind'
+        $r.Message = ('The file {0} has the kind ''{1}'' and not ''{2}''.' -f $r.FileName, $kind, $ExpectedKind)
+        return $r
+    }
+    if ($ver -gt $KnownSchemaVersion) {
+        $r.Status = 'TooNew'
+        $r.Message = ('The file {0} has schema version {1}. This tool knows version {2}. Update this tool to read it.' -f $r.FileName, $(if ($verShown) { $verShown } else { $ver }), $KnownSchemaVersion)
+        return $r
+    }
+    if ($ver -lt 1) {
+        $r.Status = 'Malformed'
+        $r.Message = ('The file {0} has no schema version.' -f $r.FileName)
+        return $r
+    }
+    $created = $null
+    foreach ($n in 'createdUtc', 'CreatedUtc') {
+        $p = $data.PSObject.Properties[$n]
+        # Only a text or a date counts: an array would otherwise be cast to its element text.
+        if ($p -and $p.Value) { if ($p.Value -is [string] -or $p.Value -is [datetime]) { $created = ConvertFrom-SuiteUtcText -Value $p.Value }; break }
+    }
+    if ($null -eq $created) {
+        $r.Status = 'NoDate'
+        $r.Message = ('The file {0} has no valid creation time, so its age is not known.' -f $r.FileName)
+        return $r
+    }
+    $age = Get-SuiteDataAge -CreatedUtc $created -StaleAfterHours $StaleAfterHours -NowUtc $NowUtc
+    $r.CreatedUtc = $created
+    $r.Age = $age.Age
+    $r.AgeText = $age.AgeText
+    $r.IsStale = $age.IsStale
+    if ($ActiveSite -and $siteCode) {
+        $parsedActive = ConvertFrom-SuiteSiteFolderName -Name $ActiveSite
+        $activeCode = if ($parsedActive) { $parsedActive.SiteCode } else { $ActiveSite.ToUpperInvariant() }
+        $r.SiteMismatch = ($activeCode -ne $siteCode)
+    }
+    $r.Status = 'Ok'
+    $r.Message = 'Ok'
+    $r.Data = $data
+    return $r
+}
+#endregion
+
 function Get-SuiteCommonVersion {
     <#
     .SYNOPSIS
@@ -2351,11 +2646,20 @@ function Stop-SuiteBgWork {
     if ($Timer) { try { $Timer.Stop() } catch { $null = $_ } }
     $yard = @($Graveyard)
     if ($PowerShell) {
-        try { [void]$PowerShell.BeginStop($null, $null) } catch { $null = $_ }
-        $yard += ,$PowerShell
+        $never = $false
+        try { $never = ([string]$PowerShell.InvocationStateInfo.State -eq 'NotStarted') } catch { $null = $_ }
+        if ($never) {
+            # A pipeline that never began has nothing to stop: it is disposed at once and never parked.
+            try { $PowerShell.Dispose() } catch { $null = $_ }
+        }
+        else {
+            try { [void]$PowerShell.BeginStop($null, $null) } catch { $null = $_ }
+            $yard += ,$PowerShell
+        }
     }
     $kept = @($yard | Where-Object {
-        if ($_.InvocationStateInfo.State -in @('Stopped', 'Completed', 'Failed')) {
+        # NotStarted: a pipeline that never began can be disposed at once.
+        if ($_.InvocationStateInfo.State -in @('Stopped', 'Completed', 'Failed', 'NotStarted')) {
             try { $_.Dispose() } catch { $null = $_ }
             $false
         }
@@ -2367,15 +2671,30 @@ function Stop-SuiteBgWork {
 function Close-SuiteBgRunspace {
     <#
     .SYNOPSIS
-        Asynchronously closes the background runspace at shell exit.
+        Closes the background runspace. Does not wait for the close to finish.
 
     .DESCRIPTION
-        CloseAsync: a blocking Close() waits for a still-stopping pipeline
-        and freezes shutdown for as long as that pipeline is stuck.
+        Close() runs on a thread pool thread: on the UI thread it waits for a still-stopping pipeline and freezes
+        shutdown for as long as that pipeline is stuck. Do not use CloseAsync(). It does not end the thread of a
+        ReuseThread runspace, which only Close() and Dispose() end. In PowerShell 7 that foreground thread keeps the
+        process alive after the script ends, and a later runspace pool timer (15 minutes) can then crash it.
+
+        The function waits at most 2 seconds for the runspace to leave Opened. Close() leaves that state before it waits for
+        a pipeline, so the function returns with a state other than Opened and a caller that reuses an Opened runspace
+        does not take it. When the thread pool starts the close later than 2 seconds, the function returns while the state
+        is still Opened.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Tears down ephemeral runspace plumbing.')]
     param($Runspace)
-    if ($Runspace) { try { $Runspace.CloseAsync() } catch { $null = $_ } }
+    if (-not $Runspace) { return }
+    try {
+        # A delegate and not a script block: a thread pool thread has no runspace to run one. The task keeps an exception.
+        $close = [System.Delegate]::CreateDelegate([System.Action], $Runspace, 'Close')
+        [void][System.Threading.Tasks.Task]::Run([System.Action]$close)
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($Runspace.RunspaceStateInfo.State -eq 'Opened' -and $clock.ElapsedMilliseconds -lt 2000) { [System.Threading.Thread]::Sleep(5) }
+    }
+    catch { $null = $_ }
 }
 
 # =============================================================================
@@ -2580,15 +2899,17 @@ function Start-SuiteBgWork {
         [scriptblock]$OnDone,
         [int]$IntervalMs = 100,
         [int]$MaxItemsPerTick = 4,
+        [string]$InitialProgress = '',
         [switch]$NoTimer
     )
     $state = [hashtable]::Synchronized(@{
             Queue    = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
             Notes    = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
-            Progress = ''
+            Progress = $InitialProgress
             Cancel   = $false
             Done     = $false
             Error    = $null
+            Gate     = New-Object object
             Total    = 0
             Loaded   = 0
         })
@@ -2626,20 +2947,375 @@ function Receive-SuiteBgWork {
     if ($Handle.Finished -or $Handle.Discarded) { return $true }
     $state = $Handle.State
     $count = 0
-    while ($count -lt $Handle.MaxItemsPerTick -and $state['Queue'].Count -gt 0) {
+    while ($count -lt $Handle.MaxItemsPerTick -and $state['Queue'].Count -gt 0 -and -not $Handle.Discarded) {
         $item = $state['Queue'].Dequeue()
         $count++
         if ($Handle.OnItem) { try { & $Handle.OnItem $item $state } catch { Write-Log ("Background work item failed: {0}" -f $_.Exception.Message) -Level WARN } }
     }
+    if ($Handle.Discarded) { return $true }
     if ($state['Done'] -and $state['Queue'].Count -eq 0) {
         $Handle.Finished = $true
         if ($Handle.Timer) { try { $Handle.Timer.Stop() } catch { $null = $_ } }
         try { [void]$Handle.PowerShell.EndInvoke($Handle.Async) } catch { $null = $_ }
+        # A non-terminating error (Write-Error, or a cmdlet under -ErrorAction Continue) does not reach the catch of the
+        # worker and does not stop it. The worker policy is not changed: the work runs on, and the first error and the
+        # count are kept here, so that the caller can report them with the result that was set before.
+        try {
+            $streamed = @($Handle.PowerShell.Streams.Error)
+            $state['StreamErrorCount'] = $streamed.Count
+            if ($streamed.Count -gt 0) { $state['StreamError'] = $streamed[0] }
+        }
+        catch { $null = $_ }
         try { $Handle.PowerShell.Dispose() } catch { $null = $_ }
         if ($Handle.OnDone) { try { & $Handle.OnDone $state } catch { Write-Log ("Background work completion failed: {0}" -f $_.Exception.Message) -Level WARN } }
         return $true
     }
     return $false
+}
+
+# =============================================================================
+# Write actions off the UI thread: one modal progress dialog with Cancel
+# =============================================================================
+$script:SuiteUiWorkContext = $null
+# Pipelines of abandoned read-only work: disposed on a later call, after they reach a terminal state (Stop-SuiteBgWork).
+$script:SuiteUiWorkYard = @()
+
+function Add-SuiteWorkItem {
+    <#
+    .SYNOPSIS
+        Called in the background runspace: hands one item (for example a log line) to the UI thread.
+    .DESCRIPTION
+        A $null State is allowed, so that the same function runs in a test without a window.
+    #>
+    [CmdletBinding()]
+    param($State, [Parameter(Mandatory)]$Item)
+    if ($State -and $State['Queue']) { $State['Queue'].Enqueue($Item) }
+}
+
+function Test-SuiteWorkCancel {
+    <#
+    .SYNOPSIS
+        True when the user selected Cancel. A worker reads it between two steps, never inside a write.
+    #>
+    [CmdletBinding()]
+    param($State)
+    return [bool]($State -and $State['Cancel'])
+}
+
+function Get-SuiteUiWorkScript {
+    # The script that runs in the background runspace. It connects the runspace to the site (the CM drive and the
+    # connection record exist per runspace), then runs the work of the caller.
+    return {
+        param($State, $SiteCode, $SMSProvider, $WorkText, $WorkArguments)
+        # The error preference of the worker is not changed. A cmdlet that writes an error without throwing does not stop
+        # the work: Receive-SuiteBgWork keeps the error and Invoke-SuiteUiWork reports it with the partial result.
+        $gate = $State['Gate']
+        if (-not $gate) { $gate = New-Object object }
+        try {
+            # A Cancel that came before the worker started needs no connection to the site.
+            if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the connection.')) }
+            # A blank provider is allowed: Connect-CMSite resolves it (SUITE_CM_PROVIDER or the drive). Providers are compared only when one is given.
+            if ($SiteCode) {
+                $info = Get-CMConnectionInfo
+                if ($info -and ($info.SiteCode -ne $SiteCode -or ($SMSProvider -and $info.SMSProvider -ne $SMSProvider))) { Disconnect-CMSite }
+                # A worker of an earlier call can have left the site drive: a cached connection is reused only on that drive.
+                $here = Get-Location
+                $onSiteDrive = [bool]($here -and $here.Drive -and $here.Drive.Name -eq $SiteCode)
+                if (-not (Test-CMConnection) -or -not $onSiteDrive) {
+                    $step = $State['Progress']
+                    $State['Progress'] = "Connecting to site $SiteCode..."
+                    # Nothing has changed on the site during the connection, so a Cancel in this phase drops the work at
+                    # once (Request-SuiteUiWorkCancel). The phase flag and the Cancel flag are read under one lock, so that
+                    # Cancel and the end of the connection cannot both win: when the UI thread has decided to drop the
+                    # work (Dropped), the worker never goes on to the work, and when the connection has ended, the UI
+                    # thread sees no phase and takes the write branch.
+                    [System.Threading.Monitor]::Enter($gate)
+                    try {
+                        if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the connection.')) }
+                        $State['Connecting'] = $true
+                    }
+                    finally { [System.Threading.Monitor]::Exit($gate) }
+                    try {
+                        if (-not (Connect-CMSite -SiteCode $SiteCode -SMSProvider $SMSProvider)) {
+                            $State['ConnectFailed'] = $true
+                            throw "Could not connect to site $SiteCode (provider $SMSProvider)."
+                        }
+                    }
+                    finally {
+                        [System.Threading.Monitor]::Enter($gate)
+                        try { $State['Connecting'] = $false }
+                        finally { [System.Threading.Monitor]::Exit($gate) }
+                    }
+                    if ($State['Dropped']) { throw (New-Object System.OperationCanceledException('Dropped during the connection.')) }
+                    $State['Progress'] = $step
+                }
+            }
+            if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the first step.')) }
+            & ([scriptblock]::Create($WorkText)) $State @WorkArguments
+        }
+        catch {
+            if ($_.Exception -isnot [System.OperationCanceledException]) { $State['ErrorRecord'] = $_ }
+            throw
+        }
+    }
+}
+
+function Test-SuiteUiWorkActive {
+    <#
+    .SYNOPSIS
+        True while the work dialog of Invoke-SuiteUiWork is open. A window does not close then.
+    #>
+    [CmdletBinding()]
+    param()
+    return [bool]($script:SuiteUiWorkContext -and -not $script:SuiteUiWorkContext.Finished)
+}
+
+function Request-SuiteUiWorkCancel {
+    # Cancel of the open work dialog. A write is never stopped in the middle: the flag is set and the worker stops
+    # before its next step. Read-only work, and a write that is still connecting to the site (nothing has changed yet),
+    # is dropped at once (BeginStop; no process is stopped).
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='The Cancel button of the work dialog.')]
+    param([switch]$FromClosing)
+    $ctx = $script:SuiteUiWorkContext
+    if (-not $ctx -or $ctx.Finished) { return }
+    $ctx.CancelRequested = $true
+    try { $ctx.Handle.State['Cancel'] = $true } catch { $null = $_ }
+    # The phase is read under the lock of the worker. When it is Connecting, Dropped is set in the same lock, so the
+    # worker cannot go on to the work after the connection, whatever BeginStop does later.
+    $drop = [bool]$ctx.ReadOnly
+    if (-not $drop) {
+        $gate = $null
+        try { $gate = $ctx.Handle.State['Gate'] } catch { $null = $_ }
+        if ($gate) {
+            [System.Threading.Monitor]::Enter($gate)
+            try {
+                if ($ctx.Handle.State['Connecting']) { $ctx.Handle.State['Dropped'] = $true; $drop = $true }
+            }
+            finally { [System.Threading.Monitor]::Exit($gate) }
+        }
+    }
+    if ($drop) {
+        $ctx.Abandoned = $true
+        $ctx.NoSiteChange = $true
+        $ctx.Finished = $true
+        # Stops the timer, sets Discarded and begins the stop without waiting. The pipeline is disposed on a later call.
+        $script:SuiteUiWorkYard = @(Stop-SuiteBgWork -Handle $ctx.Handle -Discard -Graveyard $script:SuiteUiWorkYard)
+        # The stopping pipeline can still hold the runspace, so the runspace is closed. The caller makes a new one.
+        Close-SuiteBgRunspace -Runspace $ctx.Runspace
+        if (-not $FromClosing) { $ctx.Dialog.Close() }
+    }
+    else {
+        $ctx.Button.IsEnabled = $false
+        $ctx.Note.Text = 'Cancel requested. The step that runs now finishes first. No further step starts.'
+        $ctx.Note.Visibility = [System.Windows.Visibility]::Visible
+    }
+}
+
+function Get-SuiteStreamErrorText {
+    # The text of an error that the work wrote without throwing. It is never empty: an error with an empty message
+    # falls back to the text of the record, then to a fixed text, so that `if ($result.Error)` stays true.
+    param($ErrorRecord)
+    $text = ''
+    try { $text = [string]$ErrorRecord.Exception.Message } catch { $null = $_ }
+    if ([string]::IsNullOrWhiteSpace($text)) { try { $text = [string]$ErrorRecord } catch { $null = $_ } }
+    if ([string]::IsNullOrWhiteSpace($text)) { $text = 'The action wrote an error.' }
+    return $text
+}
+
+function Invoke-SuiteUiWork {
+    <#
+    .SYNOPSIS
+        Runs one site action in a background runspace behind a modal progress dialog with a Cancel button.
+
+    .DESCRIPTION
+        The call returns when the work ends, as a modal dialog does. The UI thread keeps its message loop, so the
+        window repaints and Cancel works. The dialog is modal, so a second action cannot start while one runs.
+
+        ScriptBlock runs in the runspace (it is passed as text, so it sees no variable of the caller). It gets the
+        shared State hashtable first, then ArgumentList. It sets State['Result'] (set it as the work goes on, so
+        that a cancelled or failed write still reports what was done), sets State['Progress'] for the dialog text,
+        reads State['Cancel'] between two steps, and calls Add-SuiteWorkItem for each item for the window.
+
+        Cancel, for a write (the default): the flag is set and the dialog stays open until the worker ends. A call
+        that changes the site is never stopped in the middle. The worker reports what was and was not done.
+        Cancel, with -ReadOnly: the dialog closes at once, the work is dropped and the runspace is closed.
+
+        -SiteCode and -SMSProvider connect the runspace to the site when it is not connected.
+
+    .OUTPUTS
+        Result, Error (text or $null), ErrorRecord, CancelRequested, Abandoned (work that was dropped), NoSiteChange
+        (the dropped work had not reached the site: read-only work, or a Cancel while the connection was made),
+        ConnectFailed, StreamErrorCount, State.
+
+        An error that the work writes without throwing (Write-Error, or a cmdlet under -ErrorAction Continue) does not stop
+        the work. The first one is returned as Error and ErrorRecord when the work threw nothing, with the Result that
+        was set before it, and StreamErrorCount counts them.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Runs the work that the caller confirmed.')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Owner,
+        [Parameter(Mandatory)]$Runspace,
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @(),
+        [string]$SiteCode,
+        [string]$SMSProvider,
+        [string]$Title = 'Working',
+        [string]$Message = 'Working...',
+        [switch]$ReadOnly,
+        [scriptblock]$OnItem
+    )
+    if ($script:SuiteUiWorkContext -and -not $script:SuiteUiWorkContext.Finished) { throw 'Another action is still running.' }
+    $script:SuiteUiWorkYard = @(Stop-SuiteBgWork -Graveyard $script:SuiteUiWorkYard)
+
+    $dlgXaml = @'
+<Controls:MetroWindow
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:Controls="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+    Title="Working"
+    Width="480" SizeToContent="Height" MinHeight="170"
+    ResizeMode="NoResize"
+    WindowStartupLocation="CenterOwner"
+    TitleCharacterCasing="Normal"
+    ShowIconOnTitleBar="False"
+    ShowCloseButton="False"
+    GlowBrush="{DynamicResource MahApps.Brushes.Accent}"
+    BorderThickness="1">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/MahApps.Metro;component/Styles/Controls.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/MahApps.Metro;component/Styles/Fonts.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/MahApps.Metro;component/Styles/Themes/Dark.Steel.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- The one button style of the dialog, the same as ThemedButtonStyle of the apps: the neutral template, the theme
+                 text color, no color literal. Every dialog button takes it or a style that is based on it. -->
+            <Style x:Key="ThemedButtonStyle" TargetType="Button" BasedOn="{StaticResource MahApps.Styles.Button.Square}">
+                <Setter Property="BorderBrush" Value="{DynamicResource MahApps.Brushes.Gray2}"/>
+                <Setter Property="Template" Value="{DynamicResource SuiteNeutralButtonTemplate}"/>
+                <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.ThemeForeground}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Controls:ControlsHelper.ContentCharacterCasing" Value="Normal"/>
+            </Style>
+            <Style x:Key="DialogButton" TargetType="Button" BasedOn="{StaticResource ThemedButtonStyle}">
+                <Setter Property="MinWidth" Value="90"/><Setter Property="Height" Value="32"/>
+                <Setter Property="Margin" Value="0,0,8,0"/>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="16,12,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="0,8,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Controls:ProgressRing IsActive="True" Width="36" Height="36" Margin="0,0,16,0"
+                                   Foreground="{DynamicResource MahApps.Brushes.Accent}"/>
+            <TextBlock x:Name="txtStep" Grid.Column="1" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap"/>
+        </Grid>
+        <TextBlock x:Name="txtNote" Grid.Row="1" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+        <Button x:Name="btnCancel" Grid.Row="2" Content="Cancel" HorizontalAlignment="Right" Margin="0" IsCancel="True"
+                Style="{StaticResource DialogButton}"/>
+    </Grid>
+</Controls:MetroWindow>
+'@
+    [xml]$xml = $dlgXaml
+    $dlg = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xml))
+    Install-TitleBarDragFallback -Window $dlg
+    $theme = [ControlzEx.Theming.ThemeManager]::Current.DetectTheme($Owner)
+    if ($theme) { [void][ControlzEx.Theming.ThemeManager]::Current.ChangeTheme($dlg, $theme) }
+    $dlg.Owner = $Owner
+    try {
+        $dlg.WindowTitleBrush          = $Owner.WindowTitleBrush
+        $dlg.NonActiveWindowTitleBrush = $Owner.NonActiveWindowTitleBrush
+        $dlg.GlowBrush                 = $Owner.GlowBrush
+        $dlg.NonActiveGlowBrush        = $Owner.NonActiveGlowBrush
+    } catch { $null = $_ }
+    try { Register-SuiteTitleForeground -Window $dlg; Set-SuiteAccentButtonResource -Window $dlg } catch { $null = $_ }
+    $dlg.Title = $Title
+
+    $handle = Start-SuiteBgWork -Runspace $Runspace -ScriptBlock (Get-SuiteUiWorkScript) `
+        -ArgumentList $SiteCode, $SMSProvider, $ScriptBlock.ToString(), $ArgumentList `
+        -OnItem $OnItem -MaxItemsPerTick 200 -InitialProgress $Message -OnDone {
+            $c = $script:SuiteUiWorkContext
+            $c.Finished = $true
+            $c.Dialog.Close()
+        }
+
+    $progress = New-Object System.Windows.Threading.DispatcherTimer
+    $progress.Interval = [TimeSpan]::FromMilliseconds(150)
+    $progress.Add_Tick({
+        $c = $script:SuiteUiWorkContext
+        if (-not $c) { return }
+        $text = [string]$c.Handle.State['Progress']
+        if ($c.Step.Text -ne $text) { $c.Step.Text = $text }
+    })
+
+    $ctx = @{
+        Dialog = $dlg; Handle = $handle; Runspace = $Runspace; ReadOnly = [bool]$ReadOnly
+        Step = $dlg.FindName('txtStep'); Note = $dlg.FindName('txtNote'); Button = $dlg.FindName('btnCancel')
+        CancelRequested = $false; Abandoned = $false; Finished = $false; NoSiteChange = $false
+    }
+    $ctx.Step.Text = $Message
+    $script:SuiteUiWorkContext = $ctx
+
+    $ctx.Button.Add_Click({ Request-SuiteUiWorkCancel })
+    # Alt+F4 acts as Cancel. A write keeps the dialog open until the worker ends, so the result is always reported.
+    $dlg.Add_Closing({
+        param($s, $e)
+        $null = $s
+        $c = $script:SuiteUiWorkContext
+        if (-not $c -or $c.Finished) { return }
+        Request-SuiteUiWorkCancel -FromClosing
+        if (-not $c.Finished) { $e.Cancel = $true }
+    })
+
+    $progress.Start()
+    try {
+        [void]$dlg.ShowDialog()
+    }
+    finally {
+        $progress.Stop()
+        if (-not $ctx.Finished) {
+            # The dialog ended without the worker (the window host is closing). The runspace is not safe to reuse.
+            $ctx.Finished = $true
+            $ctx.Abandoned = $true
+            $script:SuiteUiWorkYard = @(Stop-SuiteBgWork -Handle $handle -Discard -Graveyard $script:SuiteUiWorkYard)
+            Close-SuiteBgRunspace -Runspace $Runspace
+        }
+        $script:SuiteUiWorkContext = $null
+    }
+
+    $state = $handle.State
+    $errorText = $null
+    $errorRecord = $state['ErrorRecord']
+    if (-not $ctx.Abandoned) {
+        if ($state['Error']) { $errorText = [string]$state['Error'] }
+        elseif ($state['StreamError']) {
+            # The worker wrote a non-terminating error and went on: report it with the partial result.
+            $errorText = Get-SuiteStreamErrorText -ErrorRecord $state['StreamError']
+            if (-not $errorRecord) { $errorRecord = $state['StreamError'] }
+        }
+    }
+    return [pscustomobject]@{
+        Result          = $state['Result']
+        Error           = $errorText
+        ErrorRecord     = $errorRecord
+        CancelRequested = [bool]$ctx.CancelRequested
+        Abandoned       = [bool]$ctx.Abandoned
+        NoSiteChange    = [bool]$ctx.NoSiteChange
+        StreamErrorCount = [int]$state['StreamErrorCount']
+        ConnectFailed   = [bool]$state['ConnectFailed']
+        State           = $state
+    }
 }
 
 # =============================================================================
