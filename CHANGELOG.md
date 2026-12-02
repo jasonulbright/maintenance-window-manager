@@ -1,19 +1,22 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.01.0028] - 2026-12-01
 
-### Changed
-
-- Run create, edit, rename, delete, enable, disable and apply template in the background behind a progress dialog with Cancel. Cancel of Apply Template stops before the next collection and lists the collections without a window.
-- The window thread makes no connection to the site after Refresh. The background sessions connect themselves.
+## 5 changes: window changes run in the background with Cancel
 
 ### Added
 
-- Tooltips for the dialog buttons that had none.
+- Add tooltips for the dialog buttons that had none.
+
+### Changed
+
+- Run create, edit, rename, delete, enable, disable and apply template in the background with Cancel.
+- Stop Apply Template before the next collection on Cancel and list collections without a window.
+- Make no site connection on the window thread after Refresh.
 
 ### Fixed
 
-- Enable, disable and delete say that the window was not changed when the site call fails. Before, enable and disable reported success.
+- Say the window was not changed when an enable, disable or delete site call fails.
 
 ## [2026.11.22.0027] - 2026-11-22
 
