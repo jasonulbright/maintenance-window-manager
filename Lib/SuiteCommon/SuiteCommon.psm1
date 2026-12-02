@@ -2646,11 +2646,20 @@ function Stop-SuiteBgWork {
     if ($Timer) { try { $Timer.Stop() } catch { $null = $_ } }
     $yard = @($Graveyard)
     if ($PowerShell) {
-        try { [void]$PowerShell.BeginStop($null, $null) } catch { $null = $_ }
-        $yard += ,$PowerShell
+        $never = $false
+        try { $never = ([string]$PowerShell.InvocationStateInfo.State -eq 'NotStarted') } catch { $null = $_ }
+        if ($never) {
+            # A pipeline that never began has nothing to stop: it is disposed at once and never parked.
+            try { $PowerShell.Dispose() } catch { $null = $_ }
+        }
+        else {
+            try { [void]$PowerShell.BeginStop($null, $null) } catch { $null = $_ }
+            $yard += ,$PowerShell
+        }
     }
     $kept = @($yard | Where-Object {
-        if ($_.InvocationStateInfo.State -in @('Stopped', 'Completed', 'Failed')) {
+        # NotStarted: a pipeline that never began can be disposed at once.
+        if ($_.InvocationStateInfo.State -in @('Stopped', 'Completed', 'Failed', 'NotStarted')) {
             try { $_.Dispose() } catch { $null = $_ }
             $false
         }
@@ -2670,8 +2679,10 @@ function Close-SuiteBgRunspace {
         ReuseThread runspace, which only Close() and Dispose() end. In PowerShell 7 that foreground thread keeps the
         process alive after the script ends, and a later runspace pool timer (15 minutes) can then crash it.
 
-        When the function returns, the runspace no longer reports Opened, so a caller that reuses an Opened runspace
-        does not take it. Close() leaves that state before it waits for a pipeline. The wait for it ends after 2 seconds.
+        The function waits at most 2 seconds for the runspace to leave Opened. Close() leaves that state before it waits for
+        a pipeline, so the function returns with a state other than Opened and a caller that reuses an Opened runspace
+        does not take it. When the thread pool starts the close later than 2 seconds, the function returns while the state
+        is still Opened.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Tears down ephemeral runspace plumbing.')]
     param($Runspace)
@@ -2898,6 +2909,7 @@ function Start-SuiteBgWork {
             Cancel   = $false
             Done     = $false
             Error    = $null
+            Gate     = New-Object object
             Total    = 0
             Loaded   = 0
         })
@@ -2945,9 +2957,12 @@ function Receive-SuiteBgWork {
         $Handle.Finished = $true
         if ($Handle.Timer) { try { $Handle.Timer.Stop() } catch { $null = $_ } }
         try { [void]$Handle.PowerShell.EndInvoke($Handle.Async) } catch { $null = $_ }
-        # A non-terminating error does not reach the catch of the worker. Keep the first one, so that the caller can report it.
+        # A non-terminating error (Write-Error, or a cmdlet under -ErrorAction Continue) does not reach the catch of the
+        # worker and does not stop it. The worker policy is not changed: the work runs on, and the first error and the
+        # count are kept here, so that the caller can report them with the result that was set before.
         try {
             $streamed = @($Handle.PowerShell.Streams.Error)
+            $state['StreamErrorCount'] = $streamed.Count
             if ($streamed.Count -gt 0) { $state['StreamError'] = $streamed[0] }
         }
         catch { $null = $_ }
@@ -2992,7 +3007,13 @@ function Get-SuiteUiWorkScript {
     # connection record exist per runspace), then runs the work of the caller.
     return {
         param($State, $SiteCode, $SMSProvider, $WorkText, $WorkArguments)
+        # The error preference of the worker is not changed. A cmdlet that writes an error without throwing does not stop
+        # the work: Receive-SuiteBgWork keeps the error and Invoke-SuiteUiWork reports it with the partial result.
+        $gate = $State['Gate']
+        if (-not $gate) { $gate = New-Object object }
         try {
+            # A Cancel that came before the worker started needs no connection to the site.
+            if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the connection.')) }
             # A blank provider is allowed: Connect-CMSite resolves it (SUITE_CM_PROVIDER or the drive). Providers are compared only when one is given.
             if ($SiteCode) {
                 $info = Get-CMConnectionInfo
@@ -3003,10 +3024,29 @@ function Get-SuiteUiWorkScript {
                 if (-not (Test-CMConnection) -or -not $onSiteDrive) {
                     $step = $State['Progress']
                     $State['Progress'] = "Connecting to site $SiteCode..."
-                    if (-not (Connect-CMSite -SiteCode $SiteCode -SMSProvider $SMSProvider)) {
-                        $State['ConnectFailed'] = $true
-                        throw "Could not connect to site $SiteCode (provider $SMSProvider)."
+                    # Nothing has changed on the site during the connection, so a Cancel in this phase drops the work at
+                    # once (Request-SuiteUiWorkCancel). The phase flag and the Cancel flag are read under one lock, so that
+                    # Cancel and the end of the connection cannot both win: when the UI thread has decided to drop the
+                    # work (Dropped), the worker never goes on to the work, and when the connection has ended, the UI
+                    # thread sees no phase and takes the write branch.
+                    [System.Threading.Monitor]::Enter($gate)
+                    try {
+                        if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the connection.')) }
+                        $State['Connecting'] = $true
                     }
+                    finally { [System.Threading.Monitor]::Exit($gate) }
+                    try {
+                        if (-not (Connect-CMSite -SiteCode $SiteCode -SMSProvider $SMSProvider)) {
+                            $State['ConnectFailed'] = $true
+                            throw "Could not connect to site $SiteCode (provider $SMSProvider)."
+                        }
+                    }
+                    finally {
+                        [System.Threading.Monitor]::Enter($gate)
+                        try { $State['Connecting'] = $false }
+                        finally { [System.Threading.Monitor]::Exit($gate) }
+                    }
+                    if ($State['Dropped']) { throw (New-Object System.OperationCanceledException('Dropped during the connection.')) }
                     $State['Progress'] = $step
                 }
             }
@@ -3032,15 +3072,31 @@ function Test-SuiteUiWorkActive {
 
 function Request-SuiteUiWorkCancel {
     # Cancel of the open work dialog. A write is never stopped in the middle: the flag is set and the worker stops
-    # before its next step. Read-only work is dropped at once (BeginStop; no process is stopped).
+    # before its next step. Read-only work, and a write that is still connecting to the site (nothing has changed yet),
+    # is dropped at once (BeginStop; no process is stopped).
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='The Cancel button of the work dialog.')]
     param([switch]$FromClosing)
     $ctx = $script:SuiteUiWorkContext
     if (-not $ctx -or $ctx.Finished) { return }
     $ctx.CancelRequested = $true
     try { $ctx.Handle.State['Cancel'] = $true } catch { $null = $_ }
-    if ($ctx.ReadOnly) {
+    # The phase is read under the lock of the worker. When it is Connecting, Dropped is set in the same lock, so the
+    # worker cannot go on to the work after the connection, whatever BeginStop does later.
+    $drop = [bool]$ctx.ReadOnly
+    if (-not $drop) {
+        $gate = $null
+        try { $gate = $ctx.Handle.State['Gate'] } catch { $null = $_ }
+        if ($gate) {
+            [System.Threading.Monitor]::Enter($gate)
+            try {
+                if ($ctx.Handle.State['Connecting']) { $ctx.Handle.State['Dropped'] = $true; $drop = $true }
+            }
+            finally { [System.Threading.Monitor]::Exit($gate) }
+        }
+    }
+    if ($drop) {
         $ctx.Abandoned = $true
+        $ctx.NoSiteChange = $true
         $ctx.Finished = $true
         # Stops the timer, sets Discarded and begins the stop without waiting. The pipeline is disposed on a later call.
         $script:SuiteUiWorkYard = @(Stop-SuiteBgWork -Handle $ctx.Handle -Discard -Graveyard $script:SuiteUiWorkYard)
@@ -3053,6 +3109,17 @@ function Request-SuiteUiWorkCancel {
         $ctx.Note.Text = 'Cancel requested. The step that runs now finishes first. No further step starts.'
         $ctx.Note.Visibility = [System.Windows.Visibility]::Visible
     }
+}
+
+function Get-SuiteStreamErrorText {
+    # The text of an error that the work wrote without throwing. It is never empty: an error with an empty message
+    # falls back to the text of the record, then to a fixed text, so that `if ($result.Error)` stays true.
+    param($ErrorRecord)
+    $text = ''
+    try { $text = [string]$ErrorRecord.Exception.Message } catch { $null = $_ }
+    if ([string]::IsNullOrWhiteSpace($text)) { try { $text = [string]$ErrorRecord } catch { $null = $_ } }
+    if ([string]::IsNullOrWhiteSpace($text)) { $text = 'The action wrote an error.' }
+    return $text
 }
 
 function Invoke-SuiteUiWork {
@@ -3076,8 +3143,13 @@ function Invoke-SuiteUiWork {
         -SiteCode and -SMSProvider connect the runspace to the site when it is not connected.
 
     .OUTPUTS
-        Result, Error (text or $null), ErrorRecord, CancelRequested, Abandoned (read-only work that was dropped),
-        ConnectFailed, State.
+        Result, Error (text or $null), ErrorRecord, CancelRequested, Abandoned (work that was dropped), NoSiteChange
+        (the dropped work had not reached the site: read-only work, or a Cancel while the connection was made),
+        ConnectFailed, StreamErrorCount, State.
+
+        An error that the work writes without throwing (Write-Error, or a cmdlet under -ErrorAction Continue) does not stop
+        the work. The first one is returned as Error and ErrorRecord when the work threw nothing, with the Result that
+        was set before it, and StreamErrorCount counts them.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification='Runs the work that the caller confirmed.')]
     [CmdletBinding()]
@@ -3190,7 +3262,7 @@ function Invoke-SuiteUiWork {
     $ctx = @{
         Dialog = $dlg; Handle = $handle; Runspace = $Runspace; ReadOnly = [bool]$ReadOnly
         Step = $dlg.FindName('txtStep'); Note = $dlg.FindName('txtNote'); Button = $dlg.FindName('btnCancel')
-        CancelRequested = $false; Abandoned = $false; Finished = $false
+        CancelRequested = $false; Abandoned = $false; Finished = $false; NoSiteChange = $false
     }
     $ctx.Step.Text = $Message
     $script:SuiteUiWorkContext = $ctx
@@ -3229,7 +3301,7 @@ function Invoke-SuiteUiWork {
         if ($state['Error']) { $errorText = [string]$state['Error'] }
         elseif ($state['StreamError']) {
             # The worker wrote a non-terminating error and went on: report it with the partial result.
-            $errorText = [string]$state['StreamError'].Exception.Message
+            $errorText = Get-SuiteStreamErrorText -ErrorRecord $state['StreamError']
             if (-not $errorRecord) { $errorRecord = $state['StreamError'] }
         }
     }
@@ -3239,6 +3311,8 @@ function Invoke-SuiteUiWork {
         ErrorRecord     = $errorRecord
         CancelRequested = [bool]$ctx.CancelRequested
         Abandoned       = [bool]$ctx.Abandoned
+        NoSiteChange    = [bool]$ctx.NoSiteChange
+        StreamErrorCount = [int]$state['StreamErrorCount']
         ConnectFailed   = [bool]$state['ConnectFailed']
         State           = $state
     }
