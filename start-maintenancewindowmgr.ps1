@@ -1589,7 +1589,7 @@ function Show-TemplateEditorDialog {
                 TemplatesPath      = $tplPath
                 Name               = $name
                 Description        = ([string]$txtTemplateDesc.Text)
-                RecurrenceType     = $st.Recurrence
+                RecurrenceType     = $(if ($st.Recurrence -eq 'One-time') { 'OneTime' } else { $st.Recurrence })
                 WindowType         = $winType
                 DurationHours      = $st.DurationHours
                 DurationMinutes    = $st.DurationMinutes

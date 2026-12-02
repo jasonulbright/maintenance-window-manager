@@ -1120,7 +1120,9 @@ function Save-MwmWindow {
             -StartHour $st.Hour -StartMinute $st.Minute `
             -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes
     } else {
-        $schedule = New-WindowSchedule -RecurrenceType $st.Recurrence `
+        # The editor names the first choice 'One-time'. The schedule layer names it 'OneTime'.
+        $recurrenceType = if ($st.Recurrence -eq 'One-time') { 'OneTime' } else { $st.Recurrence }
+        $schedule = New-WindowSchedule -RecurrenceType $recurrenceType `
             -StartTime $StartTime `
             -DurationHours $st.DurationHours -DurationMinutes $st.DurationMinutes `
             -DayOfWeek ([System.DayOfWeek]$st.DayOfWeek) `

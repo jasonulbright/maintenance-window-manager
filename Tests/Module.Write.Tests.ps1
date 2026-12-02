@@ -485,6 +485,14 @@ Describe 'Cancel of Apply Template and the one-change save (Q-143)' {
         [bool]$global:Fx['CancelStopped'] | Should -BeFalse
     }
 
+    It 'gives the schedule layer the name OneTime for the One-time choice of the editor' {
+        Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { [PSCustomObject]@{ Name = $Name } }
+        $state = @{ Recurrence = 'One-time'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'Once' -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeTrue
+        Should -Invoke New-WindowSchedule -ModuleName MaintWindowMgrCommon -ParameterFilter { $RecurrenceType -eq 'OneTime' } -Times 1 -Exactly
+    }
+
     It 'deletes and creates a renamed window as one change, and says that the old window is gone when the create fails' {
         Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
         Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $null }
