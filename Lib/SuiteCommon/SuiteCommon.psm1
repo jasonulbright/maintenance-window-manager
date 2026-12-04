@@ -293,6 +293,27 @@ function Resolve-ConfigurationManagerModulePath {
     return $null
 }
 
+function Resolve-SuiteHostName {
+    # The full DNS name of a computer name, or $null when the lookup fails.
+    param([Parameter(Mandatory)][string]$Name)
+    try { return [string][System.Net.Dns]::GetHostEntry($Name).HostName }
+    catch { return $null }
+}
+
+function Test-SuiteCMDriveRoot {
+    # True when the root of a site drive names the provider: the same text, or one side in the short form that DNS
+    # resolves to the full name on the other side. The same first label does not prove the same host: the DNS suffix
+    # of this computer can complete the short name with another domain. A failed lookup is not a match.
+    param([AllowEmptyString()][string]$Root, [AllowEmptyString()][string]$Provider)
+    $have = $Root.Trim().TrimEnd('\')
+    $want = $Provider.Trim().TrimEnd('\')
+    if ($have -eq $want) { return $true }
+    if ($have.Contains('.') -eq $want.Contains('.') -or ($have -split '\.')[0] -ne ($want -split '\.')[0]) { return $false }
+    if ($have.Contains('.')) { $full = $have; $short = $want } else { $full = $want; $short = $have }
+    $resolved = Resolve-SuiteHostName -Name $short
+    return [bool]($resolved -and $resolved.TrimEnd('.') -eq $full.TrimEnd('.'))
+}
+
 function Connect-CMSite {
     <#
     .SYNOPSIS
@@ -305,8 +326,15 @@ function Connect-CMSite {
         tool modules resolving the CMSite location (current location is
         runspace-shared; drive visibility is session-state-scoped). An
         existing drive that fails Set-Location (provider restart) is torn
-        down and rebuilt from the provider. Saves the original location for
-        Disconnect-CMSite. Returns $true on success, $false on failure.
+        down and rebuilt from the provider. A drive that names the provider
+        in the other name form (short or full) stays only when DNS resolves
+        the short name to the full name; otherwise the drive is created again
+        with the requested provider. The connect log line names the server of
+        the drive. Saves the original location for Disconnect-CMSite.
+        Returns $true on success, $false on failure.
+
+        An error that the module writes while it loads does not fail the
+        call when the ConfigMgr cmdlets are there after the import.
 
     .PARAMETER SMSProvider
         SMS Provider computer. Optional: falls back to the SUITE_CM_PROVIDER
@@ -334,18 +362,33 @@ function Connect-CMSite {
             return $false
         }
 
+        $importErrors = @()
         try {
+            # The module makes a site drive for each entry of the console's recent list while it loads. Two entries of
+            # one site (full and short server name) give "A drive with the name '<code>' already exists", and that
+            # error must not stop the import. The cmdlets decide.
             # -Global: this import runs in SuiteCommon's session state; without
             # it the CM cmdlets are visible only inside SuiteCommon, and every
             # consumer tool module's own Get-CM* calls fail with "term not
             # recognized" - the same visibility rule that forces -Scope Global
             # on the PSDrive below.
-            Import-Module $resolved -Force -DisableNameChecking -Global -ErrorAction Stop
-            Write-Log "Imported ConfigurationManager module from $resolved"
+            Import-Module $resolved -Force -DisableNameChecking -Global -ErrorAction SilentlyContinue -ErrorVariable importErrors
         }
         catch {
             Write-Log "Failed to import ConfigurationManager module: $_" -Level ERROR
             return $false
+        }
+        if (-not (Get-Command -Name Get-CMSite -ErrorAction SilentlyContinue)) {
+            Write-Log ("Failed to import ConfigurationManager module from {0}: {1}" -f $resolved, (@($importErrors) -join '; ')) -Level ERROR
+            return $false
+        }
+        Write-Log "Imported ConfigurationManager module from $resolved"
+        if (@($importErrors).Count -gt 0) {
+            # A second saved connection of the site code leaves the drive of the first one: name its server.
+            $note = ''
+            $loaded = Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue
+            if ($loaded -and [string]$loaded.Root) { $note = " The drive ${SiteCode}: points at '$($loaded.Root)'." }
+            Write-Log ("The ConfigurationManager module reported while it loaded: {0}{1}" -f (@($importErrors) -join '; '), $note) -Level WARN
         }
     }
 
@@ -361,7 +404,7 @@ function Connect-CMSite {
     # surfaces as the Get-CM* autoload failure.
     $siteDrive = Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue
 
-    if ($siteDrive -and -not [string]::IsNullOrWhiteSpace($provider) -and ([string]$siteDrive.Root -ne $provider)) {
+    if ($siteDrive -and -not [string]::IsNullOrWhiteSpace($provider) -and -not (Test-SuiteCMDriveRoot -Root ([string]$siteDrive.Root) -Provider $provider)) {
         # Same site code bound to a different SMS Provider (the provider was
         # changed in a tool's options): rebind to the requested one. Stepping
         # off the drive first is mandatory - the drive you are located in
@@ -411,10 +454,14 @@ function Connect-CMSite {
         }
     }
 
+    # With no provider configured, the drive decides the server. The connect line names it.
+    $drive = Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue
+    $server = if ($drive -and [string]$drive.Root) { [string]$drive.Root } else { $provider }
+
     if (-not $SkipSiteVerification) {
         try {
             $site = Get-CMSite -SiteCode $SiteCode -ErrorAction Stop
-            Write-Log "Connected to site $SiteCode ($($site.SiteName))"
+            Write-Log "Connected to site $SiteCode ($($site.SiteName)) on $server"
         }
         catch {
             Write-Log "Failed to connect to site $SiteCode : $_" -Level ERROR
@@ -422,13 +469,10 @@ function Connect-CMSite {
         }
     }
     else {
-        Write-Log "Connected to ConfigMgr site: $SiteCode"
+        Write-Log "Connected to ConfigMgr site: $SiteCode on $server"
     }
 
-    if ([string]::IsNullOrWhiteSpace($provider)) {
-        $drive = Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue
-        if ($drive) { $provider = [string]$drive.Root }
-    }
+    if ([string]::IsNullOrWhiteSpace($provider) -and $drive) { $provider = [string]$drive.Root }
 
     # Verbose-only sanity check: a drive named for the wrong site code
     # connects fine but every subsequent CM cmdlet dies with "Key cannot
@@ -3014,10 +3058,14 @@ function Get-SuiteUiWorkScript {
         try {
             # A Cancel that came before the worker started needs no connection to the site.
             if ($State['Cancel']) { throw (New-Object System.OperationCanceledException('Cancelled before the connection.')) }
-            # A blank provider is allowed: Connect-CMSite resolves it (SUITE_CM_PROVIDER or the drive). Providers are compared only when one is given.
+            # A blank provider is allowed: Connect-CMSite resolves it (SUITE_CM_PROVIDER or the drive).
             if ($SiteCode) {
                 $info = Get-CMConnectionInfo
-                if ($info -and ($info.SiteCode -ne $SiteCode -or ($SMSProvider -and $info.SMSProvider -ne $SMSProvider))) { Disconnect-CMSite }
+                # An open connection is reused only for the provider that Connect-CMSite takes now: the value of the call,
+                # else SUITE_CM_PROVIDER. With neither, any provider of the site stays.
+                $wanted = [string]$SMSProvider
+                if ([string]::IsNullOrWhiteSpace($wanted)) { $wanted = ([string]$env:SUITE_CM_PROVIDER).Trim() }
+                if ($info -and ($info.SiteCode -ne $SiteCode -or ($wanted -and $info.SMSProvider -ne $wanted))) { Disconnect-CMSite }
                 # A worker of an earlier call can have left the site drive: a cached connection is reused only on that drive.
                 $here = Get-Location
                 $onSiteDrive = [bool]($here -and $here.Drive -and $here.Drive.Name -eq $SiteCode)
@@ -3144,7 +3192,8 @@ function Invoke-SuiteUiWork {
 
     .OUTPUTS
         Result, Error (text or $null), ErrorRecord, CancelRequested, Abandoned (work that was dropped), NoSiteChange
-        (the dropped work had not reached the site: read-only work, or a Cancel while the connection was made),
+        (the dropped work made no site change: read-only work, or a Cancel while the connection was made; it can
+        have contacted the site),
         ConnectFailed, StreamErrorCount, State.
 
         An error that the work writes without throwing (Write-Error, or a cmdlet under -ErrorAction Continue) does not stop
