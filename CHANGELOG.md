@@ -2,14 +2,19 @@
 
 ## [2026.12.05.0029] - 2026-12-05
 
-## 4 fixes: the connection works with a site saved twice
+## 9 fixes: the connection works with a site saved twice
 
 ### Fixed
 
 - Connect when the ConfigMgr console saved one site twice.
-- Keep the site drive only when DNS confirms a short or full server name.
+- Keep a drive for the other form of the server name only when confirmed.
 - Name the site server in the connection log line.
-- Reconnect when the SUITE_CM_PROVIDER variable names another server.
+- Reconnect when SUITE_CM_PROVIDER names another server and no provider is given.
+- Refuse a connection to another site than the one asked for.
+- Reconnect when the site drive names another server than the provider.
+- Write the shared site file from one process at a time.
+- Report a save that could not update the shared site file.
+- Copy old site data again at the next start while a conflict is open.
 
 ## [2026.12.01.0028] - 2026-12-01
 
