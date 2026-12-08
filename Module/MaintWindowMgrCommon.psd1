@@ -1,6 +1,6 @@
 @{
     RootModule        = 'MaintWindowMgrCommon.psm1'
-    ModuleVersion     = '2026.12.07.0030'
+    ModuleVersion     = '2026.12.07.0031'
     GUID              = 'a1d2e3f4-5678-9abc-def0-123456789abc'
     Author            = 'Jason Ulbright'
     Description       = 'Maintenance window management for Configuration Manager device collections.'

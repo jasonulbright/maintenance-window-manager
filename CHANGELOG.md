@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026.12.07.0031] - 2026-12-07
+
+## 0 internal references left in the lexicon copy
+
+### Changed
+
+- Remove internal references from the lexicon copy.
+- Load the shared library under a portable PowerShell 7.
+
 ## [2026.12.07.0030] - 2026-12-07
 
 ## Drops 6 more secret names when site data is copied
