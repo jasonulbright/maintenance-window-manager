@@ -270,7 +270,7 @@ Describe 'Static guard: no site store is built from the script folder' {
 
     It 'keeps the Site Code box read-only and the site code unchanged in Options when a site is active' {
         $script:ShellText | Should -Match 'if \(\$script:Site\.Active\) \{[^}]*\$txtSiteCode\.IsReadOnly = \$true'
-        $script:ShellText | Should -Match 'The site is chosen in the AppPackager Suite launcher\. Restart this tool after you change it\.'
+        $script:ShellText | Should -Match 'Change the site in the AppPackager Suite launcher, then restart this tool\.'
         $script:ShellText | Should -Match 'if \(\$script:Site\.Active\) \{ \$newSite = \[string\]\$global:Prefs\.SiteCode \}'
     }
 

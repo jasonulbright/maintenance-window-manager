@@ -350,7 +350,7 @@
                               ColumnHeaderStyle="{StaticResource GridHeaderStyle}"
                               CellStyle="{StaticResource GridCellStyle}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header=""              Width="32"  Binding="{Binding StatusGlyph}"/>
+                            <DataGridTextColumn Header=""              Width="32"  Binding="{Binding StatusGlyph}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="A check mark means that the maintenance window is enabled."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Collection"    Width="2*"  Binding="{Binding CollectionName}"/>
                             <DataGridTextColumn Header="Window"        Width="2*"  Binding="{Binding WindowName}"/>
                             <DataGridTextColumn Header="Type"          Width="130" Binding="{Binding Type}"/>
@@ -421,7 +421,7 @@
                               ColumnHeaderStyle="{StaticResource GridHeaderStyle}"
                               CellStyle="{StaticResource GridCellStyle}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header=""               Width="32"  Binding="{Binding CoverageGlyph}"/>
+                            <DataGridTextColumn Header=""               Width="32"  Binding="{Binding CoverageGlyph}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="A check mark means that a maintenance window covers the collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Collection"     Width="3*"  Binding="{Binding Name}"/>
                             <DataGridTextColumn Header="ID"             Width="100" Binding="{Binding CollectionID}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="The ID of the device collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Members"        Width="80"  Binding="{Binding MemberCount}"/>
