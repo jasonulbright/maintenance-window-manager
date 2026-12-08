@@ -344,7 +344,7 @@
                         <RowDefinition Height="2*" MinHeight="180"/>
                     </Grid.RowDefinitions>
 
-                    <DataGrid x:Name="gridWindows"
+                    <DataGrid x:Name="gridWindows" ToolTip="The maintenance windows of the device collections, with the next start time."
                               Grid.Row="0"
                               Style="{StaticResource ViewDataGrid}"
                               ColumnHeaderStyle="{StaticResource GridHeaderStyle}"
@@ -387,11 +387,11 @@
                         <TabControl Controls:HeaderedControlHelper.HeaderFontSize="13" Grid.Row="1" BorderThickness="0"
                                     Background="{DynamicResource MahApps.Brushes.ThemeBackground}">
                             <TabItem><TabItem.Header><TextBlock Text="Properties" Style="{StaticResource TabHeaderText}" Foreground="{DynamicResource MahApps.Brushes.ThemeForeground}"/></TabItem.Header>
-                                <TextBox x:Name="txtWindowProperties" Style="{StaticResource DetailTextStyle}"
+                                <TextBox x:Name="txtWindowProperties" ToolTip="The properties of the selected maintenance window." Style="{StaticResource DetailTextStyle}"
                                          Text="Select a maintenance window to see its properties."/>
                             </TabItem>
                             <TabItem><TabItem.Header><TextBlock Text="Next 5 Occurrences" Style="{StaticResource TabHeaderText}" Foreground="{DynamicResource MahApps.Brushes.ThemeForeground}"/></TabItem.Header>
-                                <TextBox x:Name="txtNextOccurrences" Style="{StaticResource DetailTextStyle}"
+                                <TextBox x:Name="txtNextOccurrences" ToolTip="The next five start times of the selected maintenance window." Style="{StaticResource DetailTextStyle}"
                                          Text="Select a maintenance window to see its next occurrences."/>
                             </TabItem>
                         </TabControl>
@@ -414,7 +414,7 @@
                         </StackPanel>
                     </Border>
 
-                    <DataGrid x:Name="gridCoverage"
+                    <DataGrid x:Name="gridCoverage" ToolTip="The device collections, with the number of members and of maintenance windows."
                               Grid.Row="1"
                               SelectionMode="Extended" SelectionUnit="FullRow"
                               Style="{StaticResource ViewDataGrid}"
@@ -423,7 +423,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header=""               Width="32"  Binding="{Binding CoverageGlyph}"/>
                             <DataGridTextColumn Header="Collection"     Width="3*"  Binding="{Binding Name}"/>
-                            <DataGridTextColumn Header="ID"             Width="100" Binding="{Binding CollectionID}"/>
+                            <DataGridTextColumn Header="ID"             Width="100" Binding="{Binding CollectionID}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="The ID of the device collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Members"        Width="80"  Binding="{Binding MemberCount}"/>
                             <DataGridTextColumn Header="Windows"        Width="80"  Binding="{Binding WindowCount}"/>
                             <DataGridTextColumn Header="Built-In"       Width="80"  Binding="{Binding IsBuiltIn}"/>
@@ -441,7 +441,7 @@
                         <ColumnDefinition Width="9*" MinWidth="320"/>
                     </Grid.ColumnDefinitions>
 
-                    <DataGrid x:Name="gridTemplates"
+                    <DataGrid x:Name="gridTemplates" ToolTip="The saved schedule templates, with recurrence, type and duration."
                               Grid.Column="0"
                               Style="{StaticResource ViewDataGrid}"
                               ColumnHeaderStyle="{StaticResource GridHeaderStyle}"
@@ -480,7 +480,7 @@
                             <TextBlock Text="Schedule" FontSize="11" FontWeight="Bold" Margin="0,12,0,4"/>
                         </StackPanel>
 
-                        <TextBox x:Name="txtTemplateScheduleSummary"
+                        <TextBox x:Name="txtTemplateScheduleSummary" ToolTip="The schedule of the selected template."
                                  IsReadOnly="True"
                                  AcceptsReturn="True"
                                  TextWrapping="Wrap"
@@ -515,7 +515,7 @@
                                    HorizontalAlignment="Center"
                                    Margin="0,6,0,0"
                                    Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-                        <Button x:Name="btnCancelWork" Content="Cancel" Style="{StaticResource ThemedButtonStyle}" ToolTip="Stop loading the site data. Nothing is changed."
+                        <Button x:Name="btnCancelWork" Content="Cancel" Style="{StaticResource ThemedButtonStyle}" ToolTip="Stop the running read of the site data."
                                 Width="100" Height="26" Margin="0,14,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </Border>
@@ -530,7 +530,7 @@
                     <TextBlock x:Name="lblLogOutput" DockPanel.Dock="Top" Text="Log Output"
                                FontSize="10" FontWeight="SemiBold"
                                Margin="8,6,0,4"/>
-                    <TextBox x:Name="txtLog"
+                    <TextBox x:Name="txtLog" ToolTip="The messages that the tool wrote during this session."
                              IsReadOnly="True"
                              TextWrapping="NoWrap"
                              VerticalScrollBarVisibility="Auto"

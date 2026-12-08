@@ -881,7 +881,7 @@ $script:ScheduleEditorXamlFragment = @'
     </Grid.RowDefinitions>
 
     <TextBlock Grid.Row="0" Text="Recurrence" FontSize="11" FontWeight="Bold" Margin="0,4,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-    <ComboBox x:Name="cboScheduleRecurrence" ToolTip="Select how often the window repeats. The fields below change with the recurrence." Grid.Row="1" FontSize="12">
+    <ComboBox x:Name="cboScheduleRecurrence" ToolTip="Select how often the window repeats." Grid.Row="1" FontSize="12">
         <ComboBoxItem Content="One-time"/>
         <ComboBoxItem Content="Daily"/>
         <ComboBoxItem Content="Weekly" IsSelected="True"/>
@@ -918,13 +918,13 @@ $script:ScheduleEditorXamlFragment = @'
         </Grid.ColumnDefinitions>
         <StackPanel Grid.Column="0">
             <TextBlock Text="Duration Hours" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-            <TextBox x:Name="txtDurationHours" ToolTip="Enter the hours of the window length. The total length must be under 24 hours." FontSize="12" Width="60" Padding="6,4,6,4"/>
+            <TextBox x:Name="txtDurationHours" ToolTip="Enter the hours of the window length, from 0 to 23." FontSize="12" Width="60" Padding="6,4,6,4"/>
         </StackPanel>
         <StackPanel Grid.Column="1" Margin="8,0,0,0">
             <TextBlock Text="Duration Minutes" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-            <TextBox x:Name="txtDurationMinutes" ToolTip="Enter the minutes of the window length. They are added to the duration hours." FontSize="12" Width="60" Padding="6,4,6,4"/>
+            <TextBox x:Name="txtDurationMinutes" ToolTip="Enter the minutes of the window length." FontSize="12" Width="60" Padding="6,4,6,4"/>
         </StackPanel>
-        <CheckBox x:Name="chkScheduleUtc" ToolTip="Use UTC for the start time. When cleared, each device uses its own local time." Grid.Column="2" Content="UTC Time" VerticalAlignment="Bottom" Margin="16,0,0,4" FontSize="12"/>
+        <CheckBox x:Name="chkScheduleUtc" ToolTip="Use UTC for the start time instead of the local time of each device." Grid.Column="2" Content="UTC Time" VerticalAlignment="Bottom" Margin="16,0,0,4" FontSize="12"/>
     </Grid>
 
     <StackPanel x:Name="panelDayOfWeek" Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0" Visibility="Visible">
@@ -944,7 +944,7 @@ $script:ScheduleEditorXamlFragment = @'
 
     <StackPanel x:Name="panelWeekOrder" Grid.Row="5" Margin="0,12,0,0" Visibility="Collapsed">
         <TextBlock Text="Week Order" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-        <ComboBox x:Name="cboWeekOrder" ToolTip="Select which occurrence of the weekday in the month starts the window, from First to Last." FontSize="12" Width="140" HorizontalAlignment="Left">
+        <ComboBox x:Name="cboWeekOrder" ToolTip="Select which occurrence of the weekday in the month starts the window." FontSize="12" Width="140" HorizontalAlignment="Left">
             <ComboBoxItem Content="First"/>
             <ComboBoxItem Content="Second" IsSelected="True"/>
             <ComboBoxItem Content="Third"/>
@@ -960,7 +960,7 @@ $script:ScheduleEditorXamlFragment = @'
 
     <StackPanel x:Name="panelPatchTuesday" Grid.Row="7" Margin="0,12,0,0" Visibility="Collapsed">
         <TextBlock Text="Days After Patch Tuesday (0-30)" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-        <TextBox x:Name="txtPatchOffset" ToolTip="Enter the number of days after Patch Tuesday on which the window starts, 0 to 30." FontSize="12" Width="60" Padding="6,4,6,4" HorizontalAlignment="Left"/>
+        <TextBox x:Name="txtPatchOffset" ToolTip="Enter the days after Patch Tuesday on which the window starts, 0 to 30." FontSize="12" Width="60" Padding="6,4,6,4" HorizontalAlignment="Left"/>
     </StackPanel>
 
     <StackPanel Grid.Row="8" Margin="0,16,0,0">
@@ -1314,7 +1314,7 @@ function Show-NewWindowDialog {
 
             <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                 <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the maintenance window to the collection on the site." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the window and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
     </ScrollViewer>
@@ -1507,7 +1507,7 @@ function Show-TemplateEditorDialog {
 
             <StackPanel Grid.Row="2" Margin="0,12,0,0">
                 <TextBlock Text="Window Type" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-                <ComboBox x:Name="cboTplWindowType" ToolTip="Select what windows made from this template apply to: all deployments, software updates only or task sequences only." FontSize="12" Width="280" HorizontalAlignment="Left">
+                <ComboBox x:Name="cboTplWindowType" ToolTip="Select which deployments the windows from this template apply to." FontSize="12" Width="280" HorizontalAlignment="Left">
                     <ComboBoxItem Content="Any" IsSelected="True"/>
                     <ComboBoxItem Content="SoftwareUpdatesOnly"/>
                     <ComboBoxItem Content="TaskSequencesOnly"/>
@@ -1519,7 +1519,7 @@ function Show-TemplateEditorDialog {
 
             <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                 <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the window template file." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the window and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
     </ScrollViewer>
@@ -1682,7 +1682,7 @@ function Show-ApplyTemplateDialog {
 
         <StackPanel Grid.Row="1" Margin="0,12,0,0">
             <TextBlock Text="Window Name (Optional)" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-            <TextBox x:Name="txtApplyWindowName" ToolTip="Enter a name for the new windows. When blank, each window gets the template name." FontSize="12" Padding="6,4,6,4"
+            <TextBox x:Name="txtApplyWindowName" ToolTip="Enter a name for the new windows, or leave blank for the template name." FontSize="12" Padding="6,4,6,4"
                      Controls:TextBoxHelper.Watermark="Uses the template name when blank"/>
         </StackPanel>
 
@@ -1705,7 +1705,7 @@ function Show-ApplyTemplateDialog {
 
         <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
             <Button x:Name="btnOk"     Content="Apply" ToolTip="Create the maintenance window from the template on each target collection."  Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-            <Button x:Name="btnCancel" Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
+            <Button x:Name="btnCancel" ToolTip="Close the window and create no maintenance window." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
         </StackPanel>
     </Grid>
 </Controls:MetroWindow>
@@ -2005,8 +2005,8 @@ function Show-OptionsDialog {
         </Grid>
         <Border Grid.Row="1" Grid.ColumnSpan="3" Padding="16,12,16,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="btnOk"     Content="OK"     Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnOk"     ToolTip="Save the settings and close the window." Content="OK"     Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the window and discard the changes." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Border>
     </Grid>
