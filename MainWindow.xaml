@@ -530,7 +530,7 @@
                     <TextBlock x:Name="lblLogOutput" DockPanel.Dock="Top" Text="Log Output"
                                FontSize="10" FontWeight="SemiBold"
                                Margin="8,6,0,4"/>
-                    <TextBox x:Name="txtLog" ToolTip="The messages that the tool wrote during this session."
+                    <TextBox x:Name="txtLog" ToolTip="The messages that the app writes while it works."
                              IsReadOnly="True"
                              TextWrapping="NoWrap"
                              VerticalScrollBarVisibility="Auto"

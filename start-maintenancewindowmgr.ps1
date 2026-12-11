@@ -922,7 +922,7 @@ $script:ScheduleEditorXamlFragment = @'
         </StackPanel>
         <StackPanel Grid.Column="1" Margin="8,0,0,0">
             <TextBlock Text="Duration Minutes" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
-            <TextBox x:Name="txtDurationMinutes" ToolTip="Enter the minutes of the window length." FontSize="12" Width="60" Padding="6,4,6,4"/>
+            <TextBox x:Name="txtDurationMinutes" ToolTip="Enter the minutes of the window length. The total length must be under 24 hours." FontSize="12" Width="60" Padding="6,4,6,4"/>
         </StackPanel>
         <CheckBox x:Name="chkScheduleUtc" ToolTip="Use UTC for the start time instead of the local time of each device." Grid.Column="2" Content="UTC Time" VerticalAlignment="Bottom" Margin="16,0,0,4" FontSize="12"/>
     </Grid>
@@ -1314,7 +1314,7 @@ function Show-NewWindowDialog {
 
             <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                 <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the maintenance window to the collection on the site." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" ToolTip="Close the window and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the dialog and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
     </ScrollViewer>
@@ -1519,7 +1519,7 @@ function Show-TemplateEditorDialog {
 
             <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                 <Button x:Name="btnOk"     Content="$okText" ToolTip="Save the window template file." Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" ToolTip="Close the window and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the dialog and save nothing." Content="Cancel"  Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Grid>
     </ScrollViewer>
@@ -1705,7 +1705,7 @@ function Show-ApplyTemplateDialog {
 
         <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
             <Button x:Name="btnOk"     Content="Apply" ToolTip="Create the maintenance window from the template on each target collection."  Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-            <Button x:Name="btnCancel" ToolTip="Close the window and create no maintenance window." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
+            <Button x:Name="btnCancel" ToolTip="Close the dialog and create no maintenance window." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
         </StackPanel>
     </Grid>
 </Controls:MetroWindow>
@@ -2005,8 +2005,8 @@ function Show-OptionsDialog {
         </Grid>
         <Border Grid.Row="1" Grid.ColumnSpan="3" Padding="16,12,16,12">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="btnOk"     ToolTip="Save the settings and close the window." Content="OK"     Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
-                <Button x:Name="btnCancel" ToolTip="Close the window and discard the changes." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
+                <Button x:Name="btnOk"     ToolTip="Save the settings and close the dialog." Content="OK"     Style="{StaticResource DialogAccentButton}" IsDefault="True"/>
+                <Button x:Name="btnCancel" ToolTip="Close the dialog and discard the changes." Content="Cancel" Style="{StaticResource DialogButton}"        IsCancel="True"/>
             </StackPanel>
         </Border>
     </Grid>
