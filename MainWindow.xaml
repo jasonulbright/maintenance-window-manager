@@ -421,9 +421,9 @@
                               ColumnHeaderStyle="{StaticResource GridHeaderStyle}"
                               CellStyle="{StaticResource GridCellStyle}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header=""               Width="32"  Binding="{Binding CoverageGlyph}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="A check mark means that a maintenance window covers the collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
+                            <DataGridTextColumn Header=""               Width="32"  Binding="{Binding CoverageGlyph}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="A check mark means that the collection has at least one maintenance window. The window can be disabled."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Collection"     Width="3*"  Binding="{Binding Name}"/>
-                            <DataGridTextColumn Header="ID"             Width="100" Binding="{Binding CollectionID}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="The ID of the device collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
+                            <DataGridTextColumn Header="ID"             Width="100" Binding="{Binding CollectionID}"><DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeaderStyle}"><Setter Property="ToolTip" Value="The ID that ConfigMgr gave to the device collection."/></Style></DataGridTextColumn.HeaderStyle></DataGridTextColumn>
                             <DataGridTextColumn Header="Members"        Width="80"  Binding="{Binding MemberCount}"/>
                             <DataGridTextColumn Header="Windows"        Width="80"  Binding="{Binding WindowCount}"/>
                             <DataGridTextColumn Header="Built-In"       Width="80"  Binding="{Binding IsBuiltIn}"/>
