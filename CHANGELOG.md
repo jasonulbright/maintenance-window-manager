@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.12.0032] - 2026-12-12
+
+## 25 tooltips reworded or added in Maintenance Window Manager
+
+### Changed
+
+- Reword 10 tooltips so they use the same words as the other tools.
+- Add tooltips to 15 controls that had none.
+- Say "dialog" in the tips of the dialog buttons, and name ConfigMgr in the ID tip.
+
 ## [2026.12.07.0031] - 2026-12-07
 
 ## 0 internal references left in the lexicon copy
