@@ -56,7 +56,7 @@ $script:HarnessBootstrap = {
         $w.WindowStartupLocation = 'Manual'
         # SUITE_VISIBLE_WINDOWS=1 (the visible lab run in the labadmin session) shows the window on the desktop.
         $visible = ($env:SUITE_VISIBLE_WINDOWS -eq '1')
-        $w.Left = $(if ($visible) { 80 } else { -32000 }); $w.Top = $(if ($visible) { 80 } else { -32000 })
+        $w.Left = $(if ($visible) { 0 } else { -32000 }); $w.Top = $(if ($visible) { 0 } else { -32000 })
         $w.ShowInTaskbar = $visible
         if ($Width -le 0 -or $Height -le 0) { $wa = [System.Windows.SystemParameters]::WorkArea; $Width = [Math]::Max(1280, [int]$wa.Width); $Height = [Math]::Max(800, [int]$wa.Height) }
         $w.Width = $Width; $w.Height = $Height
