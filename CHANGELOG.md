@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.14.0034] - 2026-12-14
+
+## The guide images show the current application
+
+### Changed
+
+- Retake the guide images with the current application.
+
 ## [2026.12.12.0033] - 2026-12-12
 
 ## 1 change: an updated shared library
