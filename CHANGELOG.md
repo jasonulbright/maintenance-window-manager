@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Write the entries of the filter lists, the recurrence and window type choices, and the file types of the save dialogs in Title Case. Saved templates, settings and exports do not change.
+
 ## [2026.12.14.0034] - 2026-12-14
 
 ## The guide images show the current application

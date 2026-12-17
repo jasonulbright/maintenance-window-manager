@@ -257,20 +257,20 @@ function Test-TitleCase {
     return $true
 }
 
-# The titles of a XAML document that must be in Title Case: button content, column headers, check box text, window titles,
-# tab headers and the bold field titles and section headings. A binding, a name with a dot and the On/Off text stay out.
+# The titles of a XAML document that must be in Title Case: button content, drop-down entries, column headers, check box text,
+# window titles, tab headers, menu items and the bold field titles, section headings and labels that end in a colon. A binding, a name with a dot and the On/Off text stay out.
 function Get-XamlTitle {
     param([string]$Text)
     [xml]$xml = $Text
     foreach ($el in @($xml.SelectNodes('//*'))) {
         $name = $el.LocalName
         $value = ''
-        if ($name -in 'Button', 'CheckBox', 'RadioButton', 'ToggleButton') { $value = $el.GetAttribute('Content') }
-        elseif ($name -in 'DataGridTextColumn', 'DataGridCheckBoxColumn', 'DataGridTemplateColumn', 'GroupBox', 'Expander') { $value = $el.GetAttribute('Header') }
+        if ($name -in 'Button', 'CheckBox', 'RadioButton', 'ToggleButton', 'ComboBoxItem', 'Label') { $value = $el.GetAttribute('Content') }
+        elseif ($name -in 'DataGridTextColumn', 'DataGridCheckBoxColumn', 'DataGridTemplateColumn', 'GroupBox', 'Expander', 'MenuItem', 'TabItem') { $value = $el.GetAttribute('Header') }
         elseif ($name -in 'MetroWindow', 'Window') { $value = $el.GetAttribute('Title') }
         elseif ($name -eq 'TextBlock') {
             $weight = $el.GetAttribute('FontWeight')
-            if (($weight -in 'Bold', 'SemiBold') -or $el.GetAttribute('Style') -match 'TabHeaderText' -or $el.ParentNode.LocalName -eq 'TabItem.Header') { $value = $el.GetAttribute('Text') }
+            if (($weight -in 'Bold', 'SemiBold') -or $el.GetAttribute('Style') -match 'TabHeaderText' -or $el.ParentNode.LocalName -eq 'TabItem.Header' -or $el.GetAttribute('Text') -match ':\s*$') { $value = $el.GetAttribute('Text') }
         }
         if ($value -and $value -notmatch '^\{' -and $value -notmatch '^(On|Off)$') { $value }
     }

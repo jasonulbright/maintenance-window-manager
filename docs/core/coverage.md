@@ -27,7 +27,7 @@ Use it to find collections that have no maintenance window, and to fix many of t
 
 ![The Coverage view after a refresh](../images/coverage.png)
 
-3. Type text in the filter box to match the collection name or ID. Select a state in the list to keep a subset of the rows.
+3. Type text in the filter box to match the collection name or ID. Select a state in the list to keep a subset of the rows: **All**, **Without Windows**, **With Windows**, **Custom Only** or **Built-in Only**.
 4. Select **Export CSV** or **Export HTML** to save the shown rows.
 
 ### Apply a template to several collections

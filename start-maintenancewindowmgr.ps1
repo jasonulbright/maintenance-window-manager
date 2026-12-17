@@ -421,6 +421,10 @@ function ConvertTo-TemplateGridRows {
     })
 }
 
+# The entries of the filter list of each view, in Title Case. Update-Filter switches on this text.
+$script:WindowsFilterItems  = @('All', 'Enabled Only', 'Disabled Only', 'Software Updates Only', 'Task Sequences Only')
+$script:CoverageFilterItems = @('All', 'Without Windows', 'With Windows', 'Custom Only', 'Built-in Only')
+
 # =============================================================================
 # Action bar visibility + status bar summary.
 # =============================================================================
@@ -436,7 +440,7 @@ function Update-ActionBarVisibility {
             $btnRefresh.Content         = 'Refresh'
             $txtFilter.Tag              = 'Filter by collection or window name...'
             $cboStatusFilter.Items.Clear()
-            foreach ($it in @('All','Enabled only','Disabled only','SoftwareUpdates only','TaskSequences only')) {
+            foreach ($it in $script:WindowsFilterItems) {
                 $cboItem = New-Object System.Windows.Controls.ComboBoxItem
                 $cboItem.Content = $it
                 if ($it -eq 'All') { $cboItem.IsSelected = $true }
@@ -451,7 +455,7 @@ function Update-ActionBarVisibility {
             $btnRefresh.Content         = 'Refresh'
             $txtFilter.Tag              = 'Filter by collection name or ID...'
             $cboStatusFilter.Items.Clear()
-            foreach ($it in @('All','Without windows','With windows','Custom only','Built-in only')) {
+            foreach ($it in $script:CoverageFilterItems) {
                 $cboItem = New-Object System.Windows.Controls.ComboBoxItem
                 $cboItem.Content = $it
                 if ($it -eq 'All') { $cboItem.IsSelected = $true }
@@ -518,10 +522,10 @@ function Update-Filter {
                 })
             }
             switch ($statusFilter) {
-                'Enabled only'        { $rows = @($rows | Where-Object { $_.IsEnabled }) }
-                'Disabled only'       { $rows = @($rows | Where-Object { -not $_.IsEnabled }) }
-                'SoftwareUpdates only' { $rows = @($rows | Where-Object { $_.Type -like '*Software Updates*' }) }
-                'TaskSequences only'  { $rows = @($rows | Where-Object { $_.Type -like '*Task Sequences*' }) }
+                'Enabled Only'         { $rows = @($rows | Where-Object { $_.IsEnabled }) }
+                'Disabled Only'        { $rows = @($rows | Where-Object { -not $_.IsEnabled }) }
+                'Software Updates Only' { $rows = @($rows | Where-Object { $_.Type -like '*Software Updates*' }) }
+                'Task Sequences Only'  { $rows = @($rows | Where-Object { $_.Type -like '*Task Sequences*' }) }
             }
             $gridWindows.ItemsSource = $rows
         }
@@ -534,10 +538,10 @@ function Update-Filter {
                 })
             }
             switch ($statusFilter) {
-                'Without windows' { $rows = @($rows | Where-Object { [int]$_.WindowCount -eq 0 }) }
-                'With windows'    { $rows = @($rows | Where-Object { [int]$_.WindowCount -gt 0 }) }
-                'Custom only'     { $rows = @($rows | Where-Object { -not $_.IsBuiltIn }) }
-                'Built-in only'   { $rows = @($rows | Where-Object {       $_.IsBuiltIn }) }
+                'Without Windows' { $rows = @($rows | Where-Object { [int]$_.WindowCount -eq 0 }) }
+                'With Windows'    { $rows = @($rows | Where-Object { [int]$_.WindowCount -gt 0 }) }
+                'Custom Only'     { $rows = @($rows | Where-Object { -not $_.IsBuiltIn }) }
+                'Built-in Only'   { $rows = @($rows | Where-Object {       $_.IsBuiltIn }) }
             }
             $gridCoverage.ItemsSource = $rows
         }
@@ -860,6 +864,15 @@ function Invoke-LoadTemplates {
 
 $btnRefresh.Add_Click({ Invoke-Refresh })
 
+# The text of a drop-down entry can differ from the value that the app stores and sends to the site. The entry keeps that value in Tag.
+# Without a Tag the value is the text.
+function Get-ComboItemId {
+    param($Item)
+    if (-not $Item) { return '' }
+    if ($Item.Tag) { return [string]$Item.Tag }
+    return [string]$Item.Content
+}
+
 # =============================================================================
 # Schedule Editor: inline reusable XAML fragment + read/write helpers.
 # Embedded inside Show-NewWindowDialog and Show-TemplateEditorDialog.
@@ -885,9 +898,9 @@ $script:ScheduleEditorXamlFragment = @'
         <ComboBoxItem Content="One-time"/>
         <ComboBoxItem Content="Daily"/>
         <ComboBoxItem Content="Weekly" IsSelected="True"/>
-        <ComboBoxItem Content="MonthlyByDate"/>
-        <ComboBoxItem Content="MonthlyByWeekday"/>
-        <ComboBoxItem Content="PatchTuesday"/>
+        <ComboBoxItem Content="Monthly by Date" Tag="MonthlyByDate"/>
+        <ComboBoxItem Content="Monthly by Weekday" Tag="MonthlyByWeekday"/>
+        <ComboBoxItem Content="Patch Tuesday" Tag="PatchTuesday"/>
     </ComboBox>
 
     <Grid Grid.Row="2" Margin="0,12,0,0">
@@ -995,7 +1008,7 @@ function Update-ScheduleEditorVisibility {
     if (-not $Dialog) { return }
     $cbo = $Dialog.FindName('cboScheduleRecurrence')
     if (-not $cbo -or -not $cbo.SelectedItem) { return }
-    $rec = [string]$cbo.SelectedItem.Content
+    $rec = Get-ComboItemId $cbo.SelectedItem
 
     $panelDow = $Dialog.FindName('panelDayOfWeek')
     $panelWO  = $Dialog.FindName('panelWeekOrder')
@@ -1012,7 +1025,7 @@ function Update-ScheduleEditorVisibility {
 function Get-ScheduleEditorState {
     param([Parameter(Mandatory)][System.Windows.Window]$Dialog)
     $cboRec = $Dialog.FindName('cboScheduleRecurrence')
-    $rec = if ($cboRec.SelectedItem) { [string]$cboRec.SelectedItem.Content } else { 'Weekly' }
+    $rec = if ($cboRec.SelectedItem) { Get-ComboItemId $cboRec.SelectedItem } else { 'Weekly' }
 
     $cboDow = $Dialog.FindName('cboDayOfWeek')
     $dow = if ($cboDow.SelectedItem) { [string]$cboDow.SelectedItem.Content } else { 'Tuesday' }
@@ -1072,7 +1085,7 @@ function Set-ScheduleEditorState {
     }
 
     $cboRec = $Dialog.FindName('cboScheduleRecurrence')
-    foreach ($i in $cboRec.Items) { if ($i.Content -eq $State.Recurrence) { $cboRec.SelectedItem = $i; break } }
+    foreach ($i in $cboRec.Items) { if ((Get-ComboItemId $i) -eq $State.Recurrence) { $cboRec.SelectedItem = $i; break } }
 
     $Dialog.FindName('dpScheduleStartDate').SelectedDate = [datetime]$State.StartDate
     $Dialog.FindName('txtScheduleHour').Text       = ([int]$State.Hour).ToString()
@@ -1301,8 +1314,8 @@ function Show-NewWindowDialog {
                 <TextBlock Text="Window Type" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
                 <ComboBox x:Name="cboWindowType" ToolTip="Select what the window applies to: all deployments, software updates only or task sequences only." FontSize="12" Width="280" HorizontalAlignment="Left">
                     <ComboBoxItem Content="Any" IsSelected="True"/>
-                    <ComboBoxItem Content="SoftwareUpdatesOnly"/>
-                    <ComboBoxItem Content="TaskSequencesOnly"/>
+                    <ComboBoxItem Content="Software Updates Only" Tag="SoftwareUpdatesOnly"/>
+                    <ComboBoxItem Content="Task Sequences Only" Tag="TaskSequencesOnly"/>
                 </ComboBox>
             </StackPanel>
 
@@ -1381,7 +1394,7 @@ function Show-NewWindowDialog {
             'Task Sequences'   { 'TaskSequencesOnly' }
             default            { 'Any' }
         }
-        foreach ($i in $cboWindowType.Items) { if ($i.Content -eq $existingType) { $cboWindowType.SelectedItem = $i; break } }
+        foreach ($i in $cboWindowType.Items) { if ((Get-ComboItemId $i) -eq $existingType) { $cboWindowType.SelectedItem = $i; break } }
 
         Set-ScheduleEditorState -Dialog $dlg -State @{
             Recurrence      = $rec
@@ -1418,7 +1431,7 @@ function Show-NewWindowDialog {
 
         $st = Get-ScheduleEditorState -Dialog $dlg
         $startDt = [datetime]::new($st.StartDate.Year, $st.StartDate.Month, $st.StartDate.Day, $st.Hour, $st.Minute, 0)
-        $applyTo = if ($cboWindowType.SelectedItem) { [string]$cboWindowType.SelectedItem.Content } else { 'Any' }
+        $applyTo = if ($cboWindowType.SelectedItem) { Get-ComboItemId $cboWindowType.SelectedItem } else { 'Any' }
         $isEnabled = [bool]$chkWindowEnabled.IsChecked
 
         try {
@@ -1509,8 +1522,8 @@ function Show-TemplateEditorDialog {
                 <TextBlock Text="Window Type" FontSize="11" FontWeight="Bold" Margin="0,0,0,2" Foreground="{DynamicResource MahApps.Brushes.Gray1}"/>
                 <ComboBox x:Name="cboTplWindowType" ToolTip="Select which deployments the windows from this template apply to." FontSize="12" Width="280" HorizontalAlignment="Left">
                     <ComboBoxItem Content="Any" IsSelected="True"/>
-                    <ComboBoxItem Content="SoftwareUpdatesOnly"/>
-                    <ComboBoxItem Content="TaskSequencesOnly"/>
+                    <ComboBoxItem Content="Software Updates Only" Tag="SoftwareUpdatesOnly"/>
+                    <ComboBoxItem Content="Task Sequences Only" Tag="TaskSequencesOnly"/>
                 </ComboBox>
             </StackPanel>
 
@@ -1554,7 +1567,7 @@ function Show-TemplateEditorDialog {
         $txtTemplateDesc.Text = [string]$Existing.Description
         $script:TplEditOriginalPath = [string]$Existing.FilePath
         $existingType = if ($Existing.WindowType) { [string]$Existing.WindowType } else { 'Any' }
-        foreach ($i in $cboTplWindowType.Items) { if ($i.Content -eq $existingType) { $cboTplWindowType.SelectedItem = $i; break } }
+        foreach ($i in $cboTplWindowType.Items) { if ((Get-ComboItemId $i) -eq $existingType) { $cboTplWindowType.SelectedItem = $i; break } }
 
         Set-ScheduleEditorState -Dialog $dlg -State @{
             Recurrence       = [string]$Existing.RecurrenceType
@@ -1582,7 +1595,7 @@ function Show-TemplateEditorDialog {
         if (-not $name) { Add-LogLine 'Template: name required.'; return }
         $st = Get-ScheduleEditorState -Dialog $dlg
         $tplPath = Join-Path $PSScriptRoot 'Templates'
-        $winType = if ($cboTplWindowType.SelectedItem) { [string]$cboTplWindowType.SelectedItem.Content } else { 'Any' }
+        $winType = if ($cboTplWindowType.SelectedItem) { Get-ComboItemId $cboTplWindowType.SelectedItem } else { 'Any' }
 
         try {
             $params = @{
@@ -1908,7 +1921,7 @@ $btnToggleEnabled.Add_Click({
 $btnExportCsv.Add_Click({
     if (@($script:RawWindows).Count -eq 0) { Add-LogLine 'Export CSV: nothing to export.'; return }
     $sfd = New-Object Microsoft.Win32.SaveFileDialog
-    $sfd.Filter = 'CSV files (*.csv)|*.csv'
+    $sfd.Filter = 'CSV Files (*.csv)|*.csv'
     $sfd.FileName = ('MWM-Windows-{0}.csv' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     $sfd.InitialDirectory = Resolve-MwmReportsPath -ToolRoot $PSScriptRoot -Site $script:Site -Create
     if ($sfd.ShowDialog() -eq $true) {
@@ -1920,7 +1933,7 @@ $btnExportCsv.Add_Click({
 $btnExportHtml.Add_Click({
     if (@($script:RawWindows).Count -eq 0) { Add-LogLine 'Export HTML: nothing to export.'; return }
     $sfd = New-Object Microsoft.Win32.SaveFileDialog
-    $sfd.Filter = 'HTML files (*.html)|*.html'
+    $sfd.Filter = 'HTML Files (*.html)|*.html'
     $sfd.FileName = ('MWM-Windows-{0}.html' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     $sfd.InitialDirectory = Resolve-MwmReportsPath -ToolRoot $PSScriptRoot -Site $script:Site -Create
     if ($sfd.ShowDialog() -eq $true) {

@@ -31,7 +31,7 @@ Use it to read the maintenance windows of the site and to change them.
 ### Filter the view
 
 1. Type text in the filter box. The grid matches the collection and the window name.
-2. Select a status in the list: **All**, **Enabled**, **Disabled**, **SoftwareUpdates** or **TaskSequences**.
+2. Select a status in the list: **All**, **Enabled Only**, **Disabled Only**, **Software Updates Only** or **Task Sequences Only**.
 
 ![The filter text](../images/windows-filter-text.png)
 
@@ -49,7 +49,7 @@ Use it to read the maintenance windows of the site and to change them.
 
 1. Select **New Window...**. The dialog `New Maintenance Window` opens.
 2. Select **Browse...** and pick the target collection in the folder tree. Built-in collections are not in the list.
-3. Type the window name. Select the window type: **Any**, **SoftwareUpdatesOnly** or **TaskSequencesOnly**. Set **Enabled**.
+3. Type the window name. Select the window type: **Any**, **Software Updates Only** or **Task Sequences Only**. Set **Enabled**.
 4. Set the schedule. See [Schedule editor](schedule-editor.md). The preview shows the next five occurrences.
 5. Select **Create**. The log shows `Created maintenance window "<name>" on <collection>`.
 

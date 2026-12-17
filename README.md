@@ -40,9 +40,9 @@ Buttons have two looks in both themes. A primary button is blue with white text.
 
 The shell uses a sidebar layout with three views and an Options modal:
 
-- **Windows** -- master-detail grid of every maintenance window across every collection. Glyph status (enabled vs muted), Collection, Window, Type, Recurrence, human-readable Schedule, Duration, Next Occurrence. Filter by collection or window name + status filter (Enabled / Disabled / SoftwareUpdates / TaskSequences). Detail tabs: Properties, projected Next 5 Occurrences. Action bar: New Window, Edit, Toggle Enabled, Remove.
+- **Windows** -- master-detail grid of every maintenance window across every collection. Glyph status (enabled vs muted), Collection, Window, Type, Recurrence, human-readable Schedule, Duration, Next Occurrence. Filter by collection or window name + status filter (Enabled Only / Disabled Only / Software Updates Only / Task Sequences Only). Detail tabs: Properties, projected Next 5 Occurrences. Action bar: New Window, Edit, Toggle Enabled, Remove.
 - **Coverage** -- per-collection gap analysis. Glyph: check for collections with at least one window, warn for those with zero. Multi-select rows + **Apply Template...** rolls a saved schedule out to many collections in one shot.
-- **Templates** -- 5 baseline schedule templates ship with the app (Daily After Hours, Monthly First Saturday, Patch Tuesday +3 days, Patch Tuesday +7 days, Weekly Sunday 2 AM). Edit any of them, or author your own with **New Template**.
+- **Templates** -- 5 baseline schedule templates ship with the app (Daily After Hours, Monthly First Saturday, Patch Tuesday + 3 Days, Patch Tuesday + 7 Days, Weekly Sunday 2 AM). Edit any of them, or author your own with **New Template**.
 
 ## Schedule Editor
 
@@ -53,7 +53,7 @@ Embedded in New Window, Edit Window, and the Template Editor. Recurrence options
 - **Weekly** -- pick day-of-week
 - **Monthly by Date** -- pick day-of-month (1-31)
 - **Monthly by Weekday** -- pick week order (First / Second / Third / Fourth / Last) + day-of-week
-- **Patch Tuesday +N days** -- shifts each month's second-Tuesday by an offset
+- **Patch Tuesday** -- shifts each month's second-Tuesday by an offset
 
 Subpanels appear/disappear with the recurrence choice. The **Next 5 Occurrences** preview re-projects on every keystroke so you can see exactly what the schedule will fire as before you commit.
 
@@ -63,7 +63,7 @@ Subpanels appear/disappear with the recurrence choice. The **Next 5 Occurrences*
 
 1. **Windows** view -> **New Window...**
 2. **Browse...** the folder tree to pick a target collection (built-ins are filtered out).
-3. Set name, window type (Any / SoftwareUpdatesOnly / TaskSequencesOnly), enabled flag.
+3. Set name, window type (Any / Software Updates Only / Task Sequences Only), enabled flag.
 4. Configure the schedule. Watch the preview update.
 5. **Create**.
 
