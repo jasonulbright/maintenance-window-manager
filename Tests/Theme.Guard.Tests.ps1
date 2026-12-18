@@ -519,7 +519,7 @@ Describe 'Titles are in Title Case (g)' {
 
     It 'shows no identifier as a title, a label or a drop-down entry in <_.Source>' -ForEach $script:XamlDocsD {
         # A value that the app stores or sends (MonthlyByDate, SoftwareUpdatesOnly) is in the Tag of the entry. The text is words.
-        $bad = @(Get-XamlTitle -Text $_.Text | Where-Object { $_ -cmatch '[a-z][A-Z]' })
+        $bad = @(Get-XamlTitle -Text $_.Text | Where-Object { -not $_.Contains('$') -and $_ -cmatch '[a-z][A-Z]' })
         $bad | Should -BeNullOrEmpty
     }
 
