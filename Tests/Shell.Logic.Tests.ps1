@@ -8,7 +8,7 @@ BeforeAll {
     Import-AppModule
     $script:ShellPath = Join-Path $script:AppRoot 'start-maintenancewindowmgr.ps1'
     $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ShellPath, [ref]$null, [ref]$null)
-    $wanted = 'Get-MwmPreferences', 'Save-MwmPreferences', 'Get-WindowStatusGlyph', 'Get-CoverageGlyph', 'Get-StatusFilterValue',
+    $wanted = 'Get-MwmPreferences', 'Save-MwmPreferences', 'Get-WindowStatusGlyph', 'Get-CoverageGlyph', 'Get-StatusFilterValue', 'Get-ComboItemId',
         'Update-Filter', 'Set-StatusText', 'Sync-FooterSite', 'Update-StatusBarSummary', 'Get-ScheduleRecurrenceTypeInt', 'Get-MonthlyPreviewDate', 'Get-PreviewStartDateTime', 'Get-MonthlyPreviewOccurrences'
     foreach ($n in $wanted) {
         $def = $script:Ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
@@ -41,17 +41,45 @@ Describe 'Get-ScheduleRecurrenceTypeInt' {
     }
 }
 
+Describe 'Get-ComboItemId' {
+    It 'gives the stored value in Tag, and the text when the entry has no Tag' {
+        Add-Type -AssemblyName PresentationFramework
+        $tagged = New-Object System.Windows.Controls.ComboBoxItem
+        $tagged.Content = 'Software Updates Only'
+        $tagged.Tag = 'SoftwareUpdatesOnly'
+        Get-ComboItemId $tagged | Should -Be 'SoftwareUpdatesOnly'
+        $plain = New-Object System.Windows.Controls.ComboBoxItem
+        $plain.Content = 'Weekly'
+        Get-ComboItemId $plain | Should -Be 'Weekly'
+        Get-ComboItemId $null | Should -Be ''
+    }
+
+    It 'keeps every stored value of a drop-down entry a value that the module accepts' {
+        $texts = @($script:Ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $x -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true) |
+                Where-Object { $_.Value -like '*<ComboBoxItem*' } | ForEach-Object { $_.Value })
+        $texts.Count | Should -BeGreaterOrEqual 3
+        $tags = @()
+        foreach ($t in $texts) { foreach ($m in [regex]::Matches($t, '<ComboBoxItem Content="([^"]*)" Tag="([^"]*)"')) { $tags += $m.Groups[2].Value } }
+        $windowTypes = @((Get-Command New-ManagedMaintenanceWindow).Parameters['ApplyTo'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
+        $recurrences = @((Get-Command New-WindowSchedule).Parameters['RecurrenceType'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues }) + 'PatchTuesday'
+        $windowTypes.Count | Should -Be 3
+        @($tags | Where-Object { $_ -in 'SoftwareUpdatesOnly', 'TaskSequencesOnly' }).Count | Should -Be 4
+        @($tags | Where-Object { $_ -notin $windowTypes -and $_ -notin $recurrences }) | Should -BeNullOrEmpty
+        foreach ($tag in @($tags | Where-Object { $_ -in $recurrences })) { Get-ScheduleRecurrenceTypeInt -Recurrence $tag | Should -BeIn 4, 5 }
+    }
+}
+
 Describe 'Get-StatusFilterValue' {
     It 'returns All when nothing is selected, the item content for a combo box item, and a string as it is' {
         Add-Type -AssemblyName PresentationFramework
         $cboStatusFilter = [PSCustomObject]@{ SelectedItem = $null }
         Get-StatusFilterValue | Should -Be 'All'
         $item = New-Object System.Windows.Controls.ComboBoxItem
-        $item.Content = 'Enabled only'
+        $item.Content = 'Enabled Only'
         $cboStatusFilter = [PSCustomObject]@{ SelectedItem = $item }
-        Get-StatusFilterValue | Should -Be 'Enabled only'
-        $cboStatusFilter = [PSCustomObject]@{ SelectedItem = 'Disabled only' }
-        Get-StatusFilterValue | Should -Be 'Disabled only'
+        Get-StatusFilterValue | Should -Be 'Enabled Only'
+        $cboStatusFilter = [PSCustomObject]@{ SelectedItem = 'Disabled Only' }
+        Get-StatusFilterValue | Should -Be 'Disabled Only'
     }
 }
 
@@ -80,11 +108,11 @@ Describe 'Update-Filter' {
         @{ Text = 'SERVERS'; Filter = 'All';                 Expected = 'Night' }
         @{ Text = ' osd ';   Filter = 'All';                 Expected = 'OSD' }
         @{ Text = 'zzz';     Filter = 'All';                 Expected = '' }
-        @{ Text = '';        Filter = 'Enabled only';        Expected = 'Night,OSD,' }
-        @{ Text = '';        Filter = 'Disabled only';       Expected = 'Off' }
-        @{ Text = '';        Filter = 'SoftwareUpdates only'; Expected = 'Night' }
-        @{ Text = '';        Filter = 'TaskSequences only';  Expected = 'OSD' }
-        @{ Text = 'lab';     Filter = 'Disabled only';       Expected = 'Off' }
+        @{ Text = '';        Filter = 'Enabled Only';        Expected = 'Night,OSD,' }
+        @{ Text = '';        Filter = 'Disabled Only';       Expected = 'Off' }
+        @{ Text = '';        Filter = 'Software Updates Only'; Expected = 'Night' }
+        @{ Text = '';        Filter = 'Task Sequences Only';  Expected = 'OSD' }
+        @{ Text = 'lab';     Filter = 'Disabled Only';       Expected = 'Off' }
         @{ Text = '';        Filter = 'Other';               Expected = 'Night,Off,OSD,' }
     ) {
         $txtFilter.Text = $Text
@@ -97,11 +125,11 @@ Describe 'Update-Filter' {
         @{ Text = '';         Filter = 'All';             Expected = 'MCM00001,SMS00001,MCM00002' }
         @{ Text = 'sms';      Filter = 'All';             Expected = 'SMS00001' }
         @{ Text = 'lab';      Filter = 'All';             Expected = 'MCM00002' }
-        @{ Text = '';         Filter = 'Without windows'; Expected = 'SMS00001,MCM00002' }
-        @{ Text = '';         Filter = 'With windows';    Expected = 'MCM00001' }
-        @{ Text = '';         Filter = 'Custom only';     Expected = 'MCM00001,MCM00002' }
-        @{ Text = '';         Filter = 'Built-in only';   Expected = 'SMS00001' }
-        @{ Text = 'mcm';      Filter = 'Without windows'; Expected = 'MCM00002' }
+        @{ Text = '';         Filter = 'Without Windows'; Expected = 'SMS00001,MCM00002' }
+        @{ Text = '';         Filter = 'With Windows';    Expected = 'MCM00001' }
+        @{ Text = '';         Filter = 'Custom Only';     Expected = 'MCM00001,MCM00002' }
+        @{ Text = '';         Filter = 'Built-in Only';   Expected = 'SMS00001' }
+        @{ Text = 'mcm';      Filter = 'Without Windows'; Expected = 'MCM00002' }
     ) {
         $script:ActiveView = 'Coverage'
         $txtFilter.Text = $Text

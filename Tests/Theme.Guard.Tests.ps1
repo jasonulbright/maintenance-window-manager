@@ -516,6 +516,75 @@ Describe 'Titles are in Title Case (g)' {
         }
         $bad | Should -BeNullOrEmpty
     }
+
+    It 'shows no identifier as a title, a label or a drop-down entry in <_.Source>' -ForEach $script:XamlDocsD {
+        # A value that the app stores or sends (MonthlyByDate, SoftwareUpdatesOnly) is in the Tag of the entry. The text is words.
+        $bad = @(Get-XamlTitle -Text $_.Text | Where-Object { -not $_.Contains('$') -and $_ -cmatch '[a-z][A-Z]' })
+        $bad | Should -BeNullOrEmpty
+    }
+
+    It 'finds the drop-down entries of the schedule editor and the dialogs, with their stored values in Tag' {
+        $entries = @()
+        foreach ($doc in $script:XamlDocs) {
+            [xml]$x = $doc.Text
+            foreach ($n in @($x.SelectNodes("//*[local-name()='ComboBoxItem']"))) { $entries += [pscustomobject]@{ Content = $n.GetAttribute('Content'); Tag = $n.GetAttribute('Tag') } }
+        }
+        $entries.Count | Should -BeGreaterThan 20
+        $tagged = @($entries | Where-Object { $_.Tag })
+        @($tagged | ForEach-Object { $_.Tag } | Sort-Object -Unique) | Should -Be @('MonthlyByDate', 'MonthlyByWeekday', 'PatchTuesday', 'SoftwareUpdatesOnly', 'TaskSequencesOnly')
+        @($tagged | ForEach-Object { $_.Content } | Sort-Object -Unique) | Should -Be @('Monthly by Date', 'Monthly by Weekday', 'Patch Tuesday', 'Software Updates Only', 'Task Sequences Only')
+        @($entries | Where-Object { -not (Test-TitleCase $_.Content) }) | Should -BeNullOrEmpty
+    }
+
+    It 'has Title Case for every entry of the filter lists, and a case for each entry in Update-Filter' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot $script:ShellName), [ref]$null, [ref]$null)
+        $lists = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -in '$script:WindowsFilterItems', '$script:CoverageFilterItems' }, $true))
+        $lists.Count | Should -Be 2
+        $filter = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-Filter' }, $true)
+        $filter | Should -Not -BeNullOrEmpty
+        $bad = @()
+        $entries = @()
+        foreach ($l in $lists) {
+            foreach ($s in @($l.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true))) {
+                $entries += [string]$s.Value
+                if (-not (Test-TitleCase ([string]$s.Value)) -or ([string]$s.Value) -cmatch '[a-z][A-Z]') { $bad += [string]$s.Value }
+                if ([string]$s.Value -ne 'All' -and $filter.Extent.Text -notlike "*'$($s.Value)'*") { $bad += ('{0} has no case in Update-Filter' -f $s.Value) }
+            }
+        }
+        $entries.Count | Should -Be 10
+        $bad | Should -BeNullOrEmpty
+    }
+
+    It 'has Title Case for the file type of every save dialog' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot $script:ShellName), [ref]$null, [ref]$null)
+        $assigned = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -like '*.Filter' }, $true))
+        $assigned.Count | Should -BeGreaterOrEqual 2
+        $bad = @()
+        foreach ($a in $assigned) {
+            foreach ($s in @($a.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true))) {
+                $parts = @(([string]$s.Value) -split '\|')
+                for ($i = 0; $i -lt $parts.Count; $i += 2) {
+                    $label = ($parts[$i] -replace '\s*\([^)]*\)\s*$', '')
+                    if (-not (Test-TitleCase $label)) { $bad += $parts[$i] }
+                }
+            }
+        }
+        $bad | Should -BeNullOrEmpty
+    }
+
+    It 'has Title Case for the field labels of the detail panes' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot $script:ShellName), [ref]$null, [ref]$null)
+        $handlers = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'Add_SelectionChanged' -and $n.Expression.Extent.Text -in '$gridWindows', '$gridTemplates' }, $true))
+        $handlers.Count | Should -Be 2
+        $labels = @()
+        foreach ($h in $handlers) {
+            foreach ($s in @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true))) {
+                if ([string]$s.Value -match '^([A-Z][A-Za-z ]*):(\s{2,}\{|\s*$)') { $labels += $Matches[1] }
+            }
+        }
+        $labels.Count | Should -BeGreaterOrEqual 15
+        @($labels | Where-Object { -not (Test-TitleCase $_) }) | Should -BeNullOrEmpty
+    }
 }
 
 

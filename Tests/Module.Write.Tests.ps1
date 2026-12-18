@@ -135,6 +135,26 @@ Describe 'Window template files' {
         $t[0].FilePath | Should -Be $path
     }
 
+    It 'reads a template of an earlier version with the stored recurrence and window type unchanged' {
+        # The editor shows the words Monthly by Weekday and Software Updates Only. The file keeps the stored values.
+        $null = New-Item -ItemType Directory -Path $script:dir -Force
+        $old = '{ "Name": "Patch Tuesday + 7 Days", "Description": "d", "RecurrenceType": "MonthlyByWeekday", "WindowType": "SoftwareUpdatesOnly", "DurationHours": 4, "DurationMinutes": 0, "StartHour": 2, "StartMinute": 0, "IsUtc": false, "DayOfWeek": "Tuesday", "WeekOrder": "Second", "DayOfMonth": 1, "RecurCount": 1, "PatchTuesdayOffset": 7 }'
+        Set-Content -LiteralPath (Join-Path $script:dir 'old.json') -Value $old -Encoding UTF8
+        $t = @(Get-WindowTemplates -TemplatesPath $script:dir)
+        $t.Count | Should -Be 1
+        $t[0].Name | Should -Be 'Patch Tuesday + 7 Days'
+        $t[0].RecurrenceType | Should -Be 'MonthlyByWeekday'
+        $t[0].WindowType | Should -Be 'SoftwareUpdatesOnly'
+        $t[0].PatchTuesdayOffset | Should -Be 7
+    }
+
+    It 'reads the shipped templates with their names in Title Case and their stored values' {
+        $t = @(Get-WindowTemplates -TemplatesPath (Join-Path $script:AppRoot 'Templates'))
+        @($t | ForEach-Object { $_.Name } | Sort-Object) | Should -Be @('Daily After Hours', 'Monthly First Saturday', 'Patch Tuesday + 3 Days', 'Patch Tuesday + 7 Days', 'Weekly Sunday 2 AM')
+        @($t | ForEach-Object { $_.RecurrenceType } | Sort-Object -Unique) | Should -Be @('Daily', 'MonthlyByDate', 'MonthlyByWeekday', 'Weekly')
+        @($t | ForEach-Object { $_.WindowType } | Sort-Object -Unique) | Should -Be @('Any', 'SoftwareUpdatesOnly')
+    }
+
     It 'creates the folder when it does not exist' {
         $null = Save-WindowTemplate -TemplatesPath (Join-Path $script:dir 'a\b') -Name 'X' -RecurrenceType Daily
         Test-Path -LiteralPath (Join-Path $script:dir 'a\b\x.json') | Should -BeTrue

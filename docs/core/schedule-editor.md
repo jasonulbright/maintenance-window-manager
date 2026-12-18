@@ -26,9 +26,9 @@ Select a value in **Recurrence**:
 | **One-time** | A date and a time. |
 | **Daily** | A start date and a time. The window repeats every day. |
 | **Weekly** | The **Day of Week**. |
-| **MonthlyByDate** | The **Day of Month**, 1 to 31. |
-| **MonthlyByWeekday** | The **Week Order** (First, Second, Third, Fourth or Last) and the **Day of Week**. |
-| **PatchTuesday** | An offset in days after the second Tuesday of each month. |
+| **Monthly by Date** | The **Day of Month**, 1 to 31. |
+| **Monthly by Weekday** | The **Week Order** (First, Second, Third, Fourth or Last) and the **Day of Week**. |
+| **Patch Tuesday** | An offset in days after the second Tuesday of each month. |
 
 The settings that do not belong to the recurrence are hidden.
 
