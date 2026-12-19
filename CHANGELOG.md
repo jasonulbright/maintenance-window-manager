@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+## [2026.12.19.0035] - 2026-12-19
+
+## Filter lists and recurrence choices use Title Case
+
 ### Changed
 
-- Write the entries of the filter lists, the recurrence and window type choices, and the file types of the save dialogs in Title Case. Saved templates, settings and exports do not change.
+- Write filter list entries, recurrence and window type choices and file types in Title Case.
+- Update the guide images.
+- Update the shared library.
 
 ## [2026.12.14.0034] - 2026-12-14
 
