@@ -72,6 +72,24 @@ Describe 'Export-MaintenanceWindowsCsv' {
         (Import-Csv -LiteralPath $path)[0].WindowName | Should -Be $Value
     }
 
+    It 'puts a quote before a cell that starts like a formula and keeps number text' {
+        $path = Join-Path $TestDrive 'formula.csv'
+        $cells = '=cmd', '@SUM(A1)', '+1+1', '-5', 'Plain'
+        Export-MaintenanceWindowsCsv -Windows @($cells | ForEach-Object { [PSCustomObject]@{ WindowName = $_ } }) -Columns 'WindowName' -OutputPath $path
+        $back = @(Import-Csv -LiteralPath $path)
+        ($back | ForEach-Object WindowName) -join '|' | Should -Be ("'=cmd|'@SUM(A1)|'+1+1|-5|Plain")
+    }
+
+    It 'writes a byte order mark and replaces an existing file' {
+        $path = Join-Path $TestDrive 'replace.csv'
+        Set-Content -LiteralPath $path -Value 'old content' -Encoding ASCII
+        Export-MaintenanceWindowsCsv -Windows $script:rows -Columns 'WindowName' -OutputPath $path
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        ('{0:X2}{1:X2}{2:X2}' -f $bytes[0], $bytes[1], $bytes[2]) | Should -Be 'EFBBBF'
+        (Get-Content -LiteralPath $path -Raw) | Should -Not -Match 'old content'
+        @(Get-ChildItem -LiteralPath $TestDrive -Filter 'replace.csv.*.tmp').Count | Should -Be 0
+    }
+
     It 'throws on an invalid path character' {
         { Export-MaintenanceWindowsCsv -Windows $script:rows -OutputPath (Join-Path $TestDrive 'bad|name?.csv') } | Should -Throw
     }

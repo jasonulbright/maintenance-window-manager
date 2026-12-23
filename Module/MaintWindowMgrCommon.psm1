@@ -1460,11 +1460,6 @@ function Export-MaintenanceWindowsCsv {
 
     if ($PSCmdlet.ParameterSetName -eq 'Objects') { $DataTable = ConvertTo-WindowDataTable -Objects $Windows -Columns $Columns }
 
-    $parentDir = Split-Path -Path $OutputPath -Parent
-    if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-
     $rows = @()
     foreach ($row in $DataTable.Rows) {
         $obj = [ordered]@{}
@@ -1474,7 +1469,7 @@ function Export-MaintenanceWindowsCsv {
         $rows += [PSCustomObject]$obj
     }
 
-    $rows | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding UTF8
+    Export-SuiteCsv -InputObject $rows -Path $OutputPath
     Write-Log "Exported CSV to $OutputPath"
 }
 
