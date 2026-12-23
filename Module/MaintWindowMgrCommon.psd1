@@ -26,6 +26,8 @@
         'New-ManagedMaintenanceWindow'
         'Set-ManagedMaintenanceWindow'
         'Remove-ManagedMaintenanceWindow'
+        'Resolve-MwmWindow'
+        'Test-MwmWindowNameTaken'
 
         # Schedule Helpers
         'New-WindowSchedule'

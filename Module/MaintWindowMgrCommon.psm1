@@ -218,6 +218,7 @@ function Get-AllMaintenanceWindows {
                 CollectionID     = $collId
                 WindowName       = $w.Name
                 WindowID         = $w.ServiceWindowID
+                ScheduleId       = [string]$w.ServiceWindowID
                 Type             = $typeStr
                 Recurrence       = $recurrenceStr
                 Schedule         = $humanSchedule
@@ -472,11 +473,30 @@ function Get-NextOccurrences {
 # CRUD
 # ---------------------------------------------------------------------------
 
+function Test-MwmWindowNameTaken {
+    <#
+    .SYNOPSIS
+        Returns $true when a window with the name exists on the collection (the name match ignores case).
+    .DESCRIPTION
+        A failed read reaches the caller, so no caller creates a window without the check.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$CollectionId,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $same = @(Get-CMMaintenanceWindow -CollectionId $CollectionId -ErrorAction Stop | Where-Object { $null -ne $_ -and [string]$_.Name -ieq $Name })
+    return ($same.Count -gt 0)
+}
+
 function New-ManagedMaintenanceWindow {
     <#
     .SYNOPSIS
         Creates a maintenance window on a collection with validation and logging.
-        Returns the new window, or $null when it did not create one (error, empty name, -WhatIf).
+        Returns the new window, or $null when it did not create one (error, empty name, -WhatIf, name exists).
+    .DESCRIPTION
+        The function skips the create when a window with the same name exists on the collection. It then sets
+        Skipped (a [ref] the caller gives) to $true and logs a warning. SkipNameCheck is for a caller that
+        checked the name itself.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -486,7 +506,9 @@ function New-ManagedMaintenanceWindow {
         [ValidateSet('Any', 'SoftwareUpdatesOnly', 'TaskSequencesOnly')]
         [string]$ApplyTo = 'Any',
         [bool]$IsEnabled = $true,
-        [bool]$IsUtc = $false
+        [bool]$IsUtc = $false,
+        [switch]$SkipNameCheck,
+        [ref]$Skipped
     )
 
     if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -495,9 +517,14 @@ function New-ManagedMaintenanceWindow {
     }
 
     if (-not $PSCmdlet.ShouldProcess($CollectionId, "Create maintenance window '$Name'")) { return $null }
-    Write-Log "Creating maintenance window '$Name' on collection $CollectionId (ApplyTo=$ApplyTo, UTC=$IsUtc)"
 
     try {
+        if (-not $SkipNameCheck -and (Test-MwmWindowNameTaken -CollectionId $CollectionId -Name $Name)) {
+            Write-Log "Skipped '$Name' on $CollectionId : a window with this name exists." -Level WARN
+            if ($Skipped) { $Skipped.Value = $true }
+            return $null
+        }
+        Write-Log "Creating maintenance window '$Name' on collection $CollectionId (ApplyTo=$ApplyTo, UTC=$IsUtc)"
         $params = @{
             CollectionId = $CollectionId
             Name         = $Name
@@ -518,30 +545,84 @@ function New-ManagedMaintenanceWindow {
     }
 }
 
+function Resolve-MwmWindow {
+    <#
+    .SYNOPSIS
+        Selects the one maintenance window of a collection that has a given ScheduleId.
+    .DESCRIPTION
+        ScheduleId is the ServiceWindowID of the SMS_ServiceWindow object, the key of the window. A window name is
+        not unique on a collection, so no write addresses a window by name alone. The function reads the windows of
+        the collection with Get-CMMaintenanceWindow and keeps the window with the ScheduleId.
+
+        It refuses (Window is $null, Error has the reason, and the log has an error line) when the ScheduleId is
+        empty, when no window has it, or when more than one window has it. A failed read reaches the caller.
+        Windows is an optional list that the caller read before, so a bulk run reads each collection once.
+    .OUTPUTS
+        Window (the object, or $null), SameNameCount (the windows of the collection that have the same name as the
+        window, the window included), Error.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$CollectionId,
+        [string]$ScheduleId,
+        [object[]]$Windows
+    )
+
+    $fail = {
+        param([string]$Reason)
+        Write-Log $Reason -Level ERROR
+        [PSCustomObject]@{ Window = $null; SameNameCount = 0; Error = $Reason }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($ScheduleId)) {
+        return (& $fail "The maintenance window on collection $CollectionId has no ScheduleId. No change was made.")
+    }
+    if (-not $PSBoundParameters.ContainsKey('Windows')) {
+        $Windows = @(Get-CMMaintenanceWindow -CollectionId $CollectionId -ErrorAction Stop)
+    }
+    $found = @($Windows | Where-Object { $null -ne $_ -and [string]$_.ServiceWindowID -ieq $ScheduleId })
+    if ($found.Count -eq 0) {
+        return (& $fail "No maintenance window with ScheduleId $ScheduleId exists on collection $CollectionId. No change was made.")
+    }
+    if ($found.Count -gt 1) {
+        return (& $fail "$($found.Count) maintenance windows have ScheduleId $ScheduleId on collection $CollectionId. No change was made.")
+    }
+    $window = $found[0]
+    $sameName = @($Windows | Where-Object { $null -ne $_ -and [string]$_.Name -ieq [string]$window.Name }).Count
+    return [PSCustomObject]@{ Window = $window; SameNameCount = $sameName; Error = '' }
+}
+
 function Set-ManagedMaintenanceWindow {
     <#
     .SYNOPSIS
         Updates an existing maintenance window with before/after logging.
-        Returns $true when it updated the window, $false on an error or under -WhatIf.
+        Returns $true when it updated the window, $false on an error, a refusal or under -WhatIf.
+    .DESCRIPTION
+        The window is the one with the ScheduleId on the collection. The function passes that window object to
+        Set-CMMaintenanceWindow (-MaintenanceWindow), never a name. It refuses when no window or more than one window
+        has the ScheduleId.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)][string]$CollectionId,
-        [Parameter(Mandatory)][string]$MaintenanceWindowName,
+        [Parameter(Mandatory)][string]$ScheduleId,
         $Schedule,
         [string]$ApplyTo,
         [object]$IsEnabled,
         [object]$IsUtc
     )
 
-    if (-not $PSCmdlet.ShouldProcess($CollectionId, "Update maintenance window '$MaintenanceWindowName'")) { return $false }
-    Write-Log "Updating maintenance window '$MaintenanceWindowName' on collection $CollectionId"
+    if (-not $PSCmdlet.ShouldProcess($CollectionId, "Update maintenance window with ScheduleId $ScheduleId")) { return $false }
+    Write-Log "Updating maintenance window with ScheduleId $ScheduleId on collection $CollectionId"
 
     try {
+        $target = Resolve-MwmWindow -CollectionId $CollectionId -ScheduleId $ScheduleId
+        if (-not $target.Window) { return $false }
+        $name = [string]$target.Window.Name
+
         $params = @{
-            CollectionId          = $CollectionId
-            MaintenanceWindowName = $MaintenanceWindowName
-            ErrorAction           = 'Stop'
+            CollectionId      = $CollectionId
+            MaintenanceWindow = $target.Window
+            ErrorAction       = 'Stop'
         }
 
         if ($Schedule)                     { $params['Schedule']  = $Schedule }
@@ -550,11 +631,11 @@ function Set-ManagedMaintenanceWindow {
         if ($null -ne $IsUtc)              { $params['IsUtc']     = [bool]$IsUtc }
 
         Set-CMMaintenanceWindow @params
-        Write-Log "Updated maintenance window '$MaintenanceWindowName' on $CollectionId"
+        Write-Log "Updated maintenance window '$name' (ScheduleId $ScheduleId) on $CollectionId"
         return $true
     }
     catch {
-        Write-Log "Failed to update maintenance window '$MaintenanceWindowName' on $CollectionId : $_" -Level ERROR
+        Write-Log "Failed to update maintenance window with ScheduleId $ScheduleId on $CollectionId : $_" -Level ERROR
         return $false
     }
 }
@@ -563,25 +644,39 @@ function Remove-ManagedMaintenanceWindow {
     <#
     .SYNOPSIS
         Removes a maintenance window with confirmation logging.
-        Returns $true when it removed the window, $false on an error or under -WhatIf.
+        Returns $true when it removed the window, $false on an error, a refusal or under -WhatIf.
+    .DESCRIPTION
+        The window is the one with the ScheduleId on the collection. Remove-CMMaintenanceWindow has no parameter
+        for a window object or an id: it takes the window name only. The function therefore selects the window by
+        ScheduleId first, and it refuses when no window or more than one window has the ScheduleId. It also
+        refuses when another window on the collection has the same name, because the cmdlet would remove both.
+        The cmdlet gets the name of the selected window, with wildcard handling off.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)][string]$CollectionId,
-        [Parameter(Mandatory)][string]$MaintenanceWindowName
+        [Parameter(Mandatory)][string]$ScheduleId
     )
 
-    if (-not $PSCmdlet.ShouldProcess($CollectionId, "Remove maintenance window '$MaintenanceWindowName'")) { return $false }
-    Write-Log "Removing maintenance window '$MaintenanceWindowName' from collection $CollectionId"
+    if (-not $PSCmdlet.ShouldProcess($CollectionId, "Remove maintenance window with ScheduleId $ScheduleId")) { return $false }
+    Write-Log "Removing maintenance window with ScheduleId $ScheduleId from collection $CollectionId"
 
     try {
-        Remove-CMMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $MaintenanceWindowName `
-            -Force -ErrorAction Stop
-        Write-Log "Removed maintenance window '$MaintenanceWindowName' from $CollectionId"
+        $target = Resolve-MwmWindow -CollectionId $CollectionId -ScheduleId $ScheduleId
+        if (-not $target.Window) { return $false }
+        $name = [string]$target.Window.Name
+        if ($target.SameNameCount -gt 1) {
+            Write-Log "Not removed: $($target.SameNameCount) maintenance windows on collection $CollectionId have the name '$name'. The cmdlet removes by name only, so it would remove all of them. Remove the other windows first, or use the console." -Level ERROR
+            return $false
+        }
+
+        Remove-CMMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $name `
+            -DisableWildcardHandling -Force -ErrorAction Stop
+        Write-Log "Removed maintenance window '$name' (ScheduleId $ScheduleId) from $CollectionId"
         return $true
     }
     catch {
-        Write-Log "Failed to remove maintenance window '$MaintenanceWindowName' from $CollectionId : $_" -Level ERROR
+        Write-Log "Failed to remove maintenance window with ScheduleId $ScheduleId from $CollectionId : $_" -Level ERROR
         return $false
     }
 }
@@ -912,8 +1007,10 @@ function New-WindowFromTemplate {
     <#
     .SYNOPSIS
         Creates a maintenance window on each target collection from a template.
+        A collection that already has a window with the same name is skipped.
     .RETURNS
-        Array of PSCustomObjects with CollectionID, CollectionName, Success, Error properties.
+        Array of PSCustomObjects with CollectionID, CollectionName, Success, Skipped, Error properties.
+        A skipped collection has Success false, Skipped true and the Error 'Skipped, a window with this name exists'.
         Under -WhatIf a collection that is not processed has no result.
     #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -978,13 +1075,27 @@ function New-WindowFromTemplate {
 
         if (-not $PSCmdlet.ShouldProcess($collId, "Create maintenance window '$windowName' from template")) { continue }
         try {
+            # A second apply of the same template must not make a second window with the same name.
+            if (Test-MwmWindowNameTaken -CollectionId $collId -Name ([string]$windowName)) {
+                Write-Log "Skipped '$windowName' on $collId : a window with this name exists." -Level WARN
+                [void]$results.Add([PSCustomObject]@{
+                    CollectionID   = $collId
+                    CollectionName = $collName
+                    Success        = $false
+                    Skipped        = $true
+                    Error          = 'Skipped, a window with this name exists'
+                })
+                continue
+            }
+
             $result = New-ManagedMaintenanceWindow -CollectionId $collId -Name $windowName `
-                -Schedule $schedule -ApplyTo $applyTo -IsEnabled $true -IsUtc ([bool]$Template.IsUtc) -Confirm:$false
+                -Schedule $schedule -ApplyTo $applyTo -IsEnabled $true -IsUtc ([bool]$Template.IsUtc) -SkipNameCheck -Confirm:$false
 
             [void]$results.Add([PSCustomObject]@{
                 CollectionID   = $collId
                 CollectionName = $collName
                 Success        = ($null -ne $result)
+                Skipped        = $false
                 Error          = ''
             })
         }
@@ -993,13 +1104,15 @@ function New-WindowFromTemplate {
                 CollectionID   = $collId
                 CollectionName = $collName
                 Success        = $false
+                Skipped        = $false
                 Error          = $_.Exception.Message
             })
         }
     }
 
     $successCount = @($results | Where-Object { $_.Success }).Count
-    Write-Log "Applied template '$windowName' to $successCount of $($TargetCollections.Count) collections"
+    $skippedCount = @($results | Where-Object { $_.Skipped }).Count
+    Write-Log "Applied template '$windowName' to $successCount of $($TargetCollections.Count) collections ($skippedCount skipped, the window exists)"
     return $results
 }
 
@@ -1108,6 +1221,8 @@ function Save-MwmWindow {
         [Parameter(Mandatory)][string]$CollectionName,
         [Parameter(Mandatory)][string]$Name,
         [string]$OriginalName,
+        # The ScheduleId of the window that an edit changes. An edit without it changes nothing.
+        [string]$ScheduleId,
         [switch]$IsEdit,
         [Parameter(Mandatory)][System.Collections.IDictionary]$ScheduleState,
         [Parameter(Mandatory)][datetime]$StartTime,
@@ -1131,23 +1246,36 @@ function Save-MwmWindow {
     }
     if (-not $schedule) { return @{ Ok = $false; Message = 'Schedule creation returned null.' } }
 
+    if ($IsEdit -and [string]::IsNullOrWhiteSpace($ScheduleId)) {
+        return @{ Ok = $false; Message = 'The window has no ScheduleId. Refresh the list and try again. Nothing changed.' }
+    }
+
     if (-not $IsEdit) {
+        $skipped = $false
         $result = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
-            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -Skipped ([ref]$skipped)
+        if ($skipped) { return @{ Ok = $false; Message = ('Skipped, a window with this name exists on {0}. Nothing changed.' -f $CollectionName) } }
         if ($null -eq $result) { return @{ Ok = $false; Message = 'Create returned null -- check log for details.' } }
         return @{ Ok = $true; Message = ('Created maintenance window "{0}" on {1}' -f $Name, $CollectionName) }
     }
     if ($OriginalName -and $OriginalName -ne $Name) {
+        # Check the new name before the delete. A rename to a taken name must keep the old window.
+        try { $taken = Test-MwmWindowNameTaken -CollectionId $CollectionId -Name $Name }
+        catch {
+            Write-Log ('Rename of "{0}" on {1} stopped: the windows of the collection could not be read: {2}' -f $OriginalName, $CollectionName, $_.Exception.Message) -Level ERROR
+            return @{ Ok = $false; Message = 'Rename aborted: the existing windows could not be read. Nothing changed.' }
+        }
+        if ($taken) { return @{ Ok = $false; Message = ('Rename aborted: a window with the name "{0}" exists on {1}. Nothing changed.' -f $Name, $CollectionName) } }
         Write-Log ('Renaming "{0}" -> "{1}" on {2} (delete + recreate)' -f $OriginalName, $Name, $CollectionName)
-        $removed = Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $OriginalName -Confirm:$false
+        $removed = Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -ScheduleId $ScheduleId -Confirm:$false
         if (-not $removed) { return @{ Ok = $false; Message = 'Rename aborted: failed to remove the old window.' } }
         # The user approved the whole rename: no second prompt may strand the window.
         $created = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
-            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -Confirm:$false
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -SkipNameCheck -Confirm:$false
         if ($null -eq $created) { return @{ Ok = $false; Message = 'Rename failed: old window deleted but new one did not create. Check log.' } }
         return @{ Ok = $true; Message = ('Renamed and updated "{0}" on {1}' -f $Name, $CollectionName) }
     }
-    $updated = Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name `
+    $updated = Set-ManagedMaintenanceWindow -CollectionId $CollectionId -ScheduleId $ScheduleId `
         -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc
     if (-not $updated) { return @{ Ok = $false; Message = 'The window was not updated -- check the log for details. The dialog stays open.' } }
     return @{ Ok = $true; Message = ('Updated maintenance window "{0}" on {1}' -f $Name, $CollectionName) }
@@ -1157,25 +1285,24 @@ function Copy-MaintenanceWindowToCollections {
     <#
     .SYNOPSIS
         Copies a maintenance window from one collection to multiple target collections.
+        The source window is the one with the ScheduleId on the source collection. The copy refuses when no window
+        or more than one window has the ScheduleId.
         Returns one result (CollectionID, Success, Error) per target. Under -WhatIf a target
         that is not processed has no result.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)][string]$SourceCollectionId,
-        [Parameter(Mandatory)][string]$SourceWindowName,
+        [Parameter(Mandatory)][string]$SourceScheduleId,
         [Parameter(Mandatory)][array]$TargetCollectionIds
     )
 
-    Write-Log "Copying window '$SourceWindowName' from $SourceCollectionId to $($TargetCollectionIds.Count) collections"
+    Write-Log "Copying window with ScheduleId $SourceScheduleId from $SourceCollectionId to $($TargetCollectionIds.Count) collections"
 
-    $sourceWindows = Get-CMMaintenanceWindow -CollectionId $SourceCollectionId -MaintenanceWindowName $SourceWindowName -ErrorAction Stop
-    if (-not $sourceWindows) {
-        Write-Log "Source window '$SourceWindowName' not found on $SourceCollectionId" -Level ERROR
-        return @()
-    }
-
-    $srcWindow = $sourceWindows | Select-Object -First 1
+    $source = Resolve-MwmWindow -CollectionId $SourceCollectionId -ScheduleId $SourceScheduleId
+    if (-not $source.Window) { return @() }
+    $srcWindow = $source.Window
+    $SourceWindowName = [string]$srcWindow.Name
 
     $results = [System.Collections.ArrayList]::new()
 
@@ -1224,9 +1351,13 @@ function Copy-MaintenanceWindowToCollections {
 function Set-BulkWindowEnabled {
     <#
     .SYNOPSIS
-        Enables or disables maintenance windows matching criteria across collections.
-        Returns one result (CollectionID, WindowName, Success, Error) per window. Under
+        Enables or disables maintenance windows across collections.
+        Returns one result (CollectionID, WindowName, ScheduleId, Success, Error) per window. Under
         -WhatIf a window that is not processed has no result.
+    .DESCRIPTION
+        Each record names its window by CollectionID and ScheduleId. A record without a ScheduleId, a record whose
+        ScheduleId matches no window or more than one window is refused, and the run goes on with the next record.
+        The function passes the selected window object to Set-CMMaintenanceWindow, never a name.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -1238,16 +1369,25 @@ function Set-BulkWindowEnabled {
     Write-Log "$stateStr $($WindowRecords.Count) maintenance windows..."
 
     $results = [System.Collections.ArrayList]::new()
+    # One read for each collection, not one for each window.
+    $windowsByCollection = @{}
 
     foreach ($rec in $WindowRecords) {
-        if (-not $PSCmdlet.ShouldProcess("$($rec.CollectionID) / $($rec.WindowName)", $stateStr)) { continue }
+        if (-not $PSCmdlet.ShouldProcess("$($rec.CollectionID) / $($rec.ScheduleId)", $stateStr)) { continue }
         try {
-            Set-CMMaintenanceWindow -CollectionId $rec.CollectionID `
-                -MaintenanceWindowName $rec.WindowName -IsEnabled $Enabled -ErrorAction Stop
+            $collId = [string]$rec.CollectionID
+            if (-not $windowsByCollection.ContainsKey($collId)) {
+                $windowsByCollection[$collId] = @(Get-CMMaintenanceWindow -CollectionId $collId -ErrorAction Stop)
+            }
+            $target = Resolve-MwmWindow -CollectionId $collId -ScheduleId ([string]$rec.ScheduleId) -Windows $windowsByCollection[$collId]
+            if (-not $target.Window) { throw $target.Error }
+
+            Set-CMMaintenanceWindow -CollectionId $collId -MaintenanceWindow $target.Window -IsEnabled $Enabled -ErrorAction Stop
 
             [void]$results.Add([PSCustomObject]@{
                 CollectionID = $rec.CollectionID
-                WindowName   = $rec.WindowName
+                WindowName   = [string]$target.Window.Name
+                ScheduleId   = [string]$rec.ScheduleId
                 Success      = $true
                 Error        = ''
             })
@@ -1256,6 +1396,7 @@ function Set-BulkWindowEnabled {
             [void]$results.Add([PSCustomObject]@{
                 CollectionID = $rec.CollectionID
                 WindowName   = $rec.WindowName
+                ScheduleId   = [string]$rec.ScheduleId
                 Success      = $false
                 Error        = $_.Exception.Message
             })
