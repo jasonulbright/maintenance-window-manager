@@ -1849,9 +1849,15 @@ $btnRemoveWindow.Add_Click({
     if (-not $row) { Add-LogLine 'Remove: pick a window first.'; return }
     if (-not $script:IsConnectedFromBg) { Add-LogLine 'Remove: refresh first to establish a CM connection.'; return }
     if ([string]::IsNullOrWhiteSpace([string]$row.ScheduleId)) { Add-LogLine 'Remove: the window has no ScheduleId. Refresh the list and try again.'; return }
-    # One row is one window, picked by its ScheduleId. The dialog shows that count.
-    $removeCount = 1
-    if (-not (Show-ConfirmDialog -Title 'Remove Maintenance Window' -Message ("Permanently delete {0} maintenance window from {1}?`n`nWindow: {2}`nScheduleId: {3}" -f $removeCount, $row.CollectionName, $row.WindowName, $row.ScheduleId) -Owner $window)) {
+    # The window is picked by ScheduleId: one window. The cmdlet removes by name, so the dialog also counts the
+    # windows of this collection that have the same name (from the loaded rows).
+    $sameNameCount = @(@($script:AllWindows) | Where-Object { $_ -and [string]$_.CollectionID -eq [string]$row.CollectionID -and [string]$_.WindowName -ieq [string]$row.WindowName }).Count
+    if ($sameNameCount -lt 1) { $sameNameCount = 1 }
+    $removeMessage = "Permanently delete 1 maintenance window from {0}?`n`nWindow: {1}`nScheduleId: {2}`nWindows with this name on this collection: {3}" -f $row.CollectionName, $row.WindowName, $row.ScheduleId, $sameNameCount
+    if ($sameNameCount -gt 1) {
+        $removeMessage += "`n`nWarning: more than one window has this name. The site removes a window by name, so the remove is refused for this window."
+    }
+    if (-not (Show-ConfirmDialog -Title 'Remove Maintenance Window' -Message $removeMessage -Owner $window)) {
         return
     }
     try {

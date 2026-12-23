@@ -64,6 +64,23 @@ Describe 'New-ManagedMaintenanceWindow' {
         { New-ManagedMaintenanceWindow -CollectionId 'MCM00001' -Name 'N' -Schedule 's' -ApplyTo Everything } | Should -Throw
     }
 
+    It 'skips the create and sets Skipped when a window with the same name exists' {
+        Mock Get-CMMaintenanceWindow { [PSCustomObject]@{ Name = 'night'; ServiceWindowID = 'X1' } } -ModuleName MaintWindowMgrCommon
+        $skipped = $false
+        New-ManagedMaintenanceWindow -CollectionId 'MCM00001' -Name 'Night' -Schedule 's' -Skipped ([ref]$skipped) | Should -BeNullOrEmpty
+        $skipped | Should -BeTrue
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+        @($global:TestLogs | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like '*a window with this name exists*' }).Count | Should -Be 1
+    }
+
+    It 'creates nothing and does not set Skipped when the existing windows cannot be read' {
+        Mock Get-CMMaintenanceWindow { throw 'provider down' } -ModuleName MaintWindowMgrCommon
+        $skipped = $false
+        New-ManagedMaintenanceWindow -CollectionId 'MCM00001' -Name 'Night' -Schedule 's' -Skipped ([ref]$skipped) | Should -BeNullOrEmpty
+        $skipped | Should -BeFalse
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+    }
+
     It 'creates nothing under -WhatIf' {
         New-ManagedMaintenanceWindow -CollectionId 'MCM00001' -Name 'N' -Schedule 's' -WhatIf | Should -BeNullOrEmpty
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
@@ -706,6 +723,35 @@ Describe 'Cancel of Apply Template and the one-change save (Q-143)' {
         $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'Same' -OriginalName 'Same' -ScheduleId 'ID-2' -IsEdit -ScheduleState $state -StartTime (Get-Date)
         $r.Ok | Should -BeTrue
         Should -Invoke Set-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'MCM00001' -and $ScheduleId -eq 'ID-2' }
+    }
+
+    It 'keeps the old window when a rename goes to a name that is taken' {
+        Mock Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon { [PSCustomObject]@{ Name = 'Taken'; ServiceWindowID = 'ID-5' } }
+        Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { [PSCustomObject]@{ Name = $Name } }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'taken' -OriginalName 'Old' -ScheduleId 'ID-1' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match 'Nothing changed'
+        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+        Should -Invoke New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+    }
+
+    It 'keeps the old window when the windows cannot be read before a rename' {
+        Mock Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon { throw 'provider down' }
+        Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'New' -OriginalName 'Old' -ScheduleId 'ID-1' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeFalse
+        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+    }
+
+    It 'reports a skipped create of a new window and does not call it a failure' {
+        Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $Skipped.Value = $true; $null }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'Same' -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match '^Skipped, a window with this name exists'
     }
 
     It 'refuses an edit without a ScheduleId and changes nothing' {

@@ -109,6 +109,25 @@ Describe 'Remove and toggle of a window state the real result' {
         $script:SoCalled | Should -BeFalse
     }
 
+    It 'the Remove confirm dialog counts the windows with the same name and warns when there are two' {
+        function Show-ConfirmDialog { param($Title, $Message, $Owner) $null = $Title, $Owner; $script:SoConfirm = [string]$Message; return $false }
+        function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; return $true }
+        $row = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-7'; IsEnabled = $true }
+        $gridWindows = [pscustomobject]@{ SelectedItem = $row }
+        $script:AllWindows = @($row,
+            [pscustomobject]@{ WindowName = 'night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-8' },
+            [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Other'; CollectionID = 'XYZ00002'; ScheduleId = 'ID-9' })
+        $window = $null
+        & (Get-ClickHandler -Within $script:SoAst -Button 'btnRemoveWindow')
+        $script:SoConfirm | Should -Match 'Windows with this name on this collection: 2'
+        $script:SoConfirm | Should -Match 'Warning: more than one window has this name'
+        $script:AllWindows = @($row)
+        & (Get-ClickHandler -Within $script:SoAst -Button 'btnRemoveWindow')
+        $script:SoConfirm | Should -Match 'Windows with this name on this collection: 1'
+        $script:SoConfirm | Should -Not -Match 'Warning'
+        $script:AllWindows = @()
+    }
+
     It 'the Toggle button asks for no confirmation' {
         function Show-ConfirmDialog { param($Title, $Message, $Owner) $null = $Title, $Message, $Owner; $script:SoAsked = $true; return $true }
         function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; return $true }

@@ -473,11 +473,30 @@ function Get-NextOccurrences {
 # CRUD
 # ---------------------------------------------------------------------------
 
+function Test-MwmWindowNameTaken {
+    <#
+    .SYNOPSIS
+        Returns $true when a window with the name exists on the collection (the name match ignores case).
+    .DESCRIPTION
+        A failed read reaches the caller, so no caller creates a window without the check.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$CollectionId,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $same = @(Get-CMMaintenanceWindow -CollectionId $CollectionId -ErrorAction Stop | Where-Object { $null -ne $_ -and [string]$_.Name -ieq $Name })
+    return ($same.Count -gt 0)
+}
+
 function New-ManagedMaintenanceWindow {
     <#
     .SYNOPSIS
         Creates a maintenance window on a collection with validation and logging.
-        Returns the new window, or $null when it did not create one (error, empty name, -WhatIf).
+        Returns the new window, or $null when it did not create one (error, empty name, -WhatIf, name exists).
+    .DESCRIPTION
+        The function skips the create when a window with the same name exists on the collection. It then sets
+        Skipped (a [ref] the caller gives) to $true and logs a warning. SkipNameCheck is for a caller that
+        checked the name itself.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -487,7 +506,9 @@ function New-ManagedMaintenanceWindow {
         [ValidateSet('Any', 'SoftwareUpdatesOnly', 'TaskSequencesOnly')]
         [string]$ApplyTo = 'Any',
         [bool]$IsEnabled = $true,
-        [bool]$IsUtc = $false
+        [bool]$IsUtc = $false,
+        [switch]$SkipNameCheck,
+        [ref]$Skipped
     )
 
     if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -496,9 +517,14 @@ function New-ManagedMaintenanceWindow {
     }
 
     if (-not $PSCmdlet.ShouldProcess($CollectionId, "Create maintenance window '$Name'")) { return $null }
-    Write-Log "Creating maintenance window '$Name' on collection $CollectionId (ApplyTo=$ApplyTo, UTC=$IsUtc)"
 
     try {
+        if (-not $SkipNameCheck -and (Test-MwmWindowNameTaken -CollectionId $CollectionId -Name $Name)) {
+            Write-Log "Skipped '$Name' on $CollectionId : a window with this name exists." -Level WARN
+            if ($Skipped) { $Skipped.Value = $true }
+            return $null
+        }
+        Write-Log "Creating maintenance window '$Name' on collection $CollectionId (ApplyTo=$ApplyTo, UTC=$IsUtc)"
         $params = @{
             CollectionId = $CollectionId
             Name         = $Name
@@ -1050,8 +1076,7 @@ function New-WindowFromTemplate {
         if (-not $PSCmdlet.ShouldProcess($collId, "Create maintenance window '$windowName' from template")) { continue }
         try {
             # A second apply of the same template must not make a second window with the same name.
-            $sameName = @(Get-CMMaintenanceWindow -CollectionId $collId -ErrorAction Stop | Where-Object { $null -ne $_ -and [string]$_.Name -ieq [string]$windowName })
-            if ($sameName.Count -gt 0) {
+            if (Test-MwmWindowNameTaken -CollectionId $collId -Name ([string]$windowName)) {
                 Write-Log "Skipped '$windowName' on $collId : a window with this name exists." -Level WARN
                 [void]$results.Add([PSCustomObject]@{
                     CollectionID   = $collId
@@ -1064,7 +1089,7 @@ function New-WindowFromTemplate {
             }
 
             $result = New-ManagedMaintenanceWindow -CollectionId $collId -Name $windowName `
-                -Schedule $schedule -ApplyTo $applyTo -IsEnabled $true -IsUtc ([bool]$Template.IsUtc) -Confirm:$false
+                -Schedule $schedule -ApplyTo $applyTo -IsEnabled $true -IsUtc ([bool]$Template.IsUtc) -SkipNameCheck -Confirm:$false
 
             [void]$results.Add([PSCustomObject]@{
                 CollectionID   = $collId
@@ -1226,18 +1251,27 @@ function Save-MwmWindow {
     }
 
     if (-not $IsEdit) {
+        $skipped = $false
         $result = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
-            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -Skipped ([ref]$skipped)
+        if ($skipped) { return @{ Ok = $false; Message = ('Skipped, a window with this name exists on {0}. Nothing changed.' -f $CollectionName) } }
         if ($null -eq $result) { return @{ Ok = $false; Message = 'Create returned null -- check log for details.' } }
         return @{ Ok = $true; Message = ('Created maintenance window "{0}" on {1}' -f $Name, $CollectionName) }
     }
     if ($OriginalName -and $OriginalName -ne $Name) {
+        # Check the new name before the delete. A rename to a taken name must keep the old window.
+        try { $taken = Test-MwmWindowNameTaken -CollectionId $CollectionId -Name $Name }
+        catch {
+            Write-Log ('Rename of "{0}" on {1} stopped: the windows of the collection could not be read: {2}' -f $OriginalName, $CollectionName, $_.Exception.Message) -Level ERROR
+            return @{ Ok = $false; Message = 'Rename aborted: the existing windows could not be read. Nothing changed.' }
+        }
+        if ($taken) { return @{ Ok = $false; Message = ('Rename aborted: a window with the name "{0}" exists on {1}. Nothing changed.' -f $Name, $CollectionName) } }
         Write-Log ('Renaming "{0}" -> "{1}" on {2} (delete + recreate)' -f $OriginalName, $Name, $CollectionName)
         $removed = Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -ScheduleId $ScheduleId -Confirm:$false
         if (-not $removed) { return @{ Ok = $false; Message = 'Rename aborted: failed to remove the old window.' } }
         # The user approved the whole rename: no second prompt may strand the window.
         $created = New-ManagedMaintenanceWindow -CollectionId $CollectionId -Name $Name `
-            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -Confirm:$false
+            -Schedule $schedule -ApplyTo $ApplyTo -IsEnabled $IsEnabled -IsUtc $st.IsUtc -SkipNameCheck -Confirm:$false
         if ($null -eq $created) { return @{ Ok = $false; Message = 'Rename failed: old window deleted but new one did not create. Check log.' } }
         return @{ Ok = $true; Message = ('Renamed and updated "{0}" on {1}' -f $Name, $CollectionName) }
     }

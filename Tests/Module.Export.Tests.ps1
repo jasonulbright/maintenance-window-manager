@@ -34,6 +34,16 @@ Describe 'Export-MaintenanceWindowsCsv' {
         $r[1].CollectionName | Should -Be 'Lab <b> & "q"'
     }
 
+    It 'writes the window id once or not at all: the default columns hold neither ScheduleId nor WindowID' {
+        $withIds = @([PSCustomObject]@{ CollectionName = 'A'; CollectionID = 'C1'; WindowName = 'W'; WindowID = 'ID-1'; ScheduleId = 'ID-1'; Type = 'General'; Recurrence = 'Daily'; Schedule = 's'; Duration = '1h 0m'; NextOccurrence = 'N/A'; IsEnabled = $true })
+        $path = Join-Path $TestDrive 'ids.csv'
+        Export-MaintenanceWindowsCsv -Windows $withIds -OutputPath $path
+        $names = @((@(Import-Csv -LiteralPath $path))[0].PSObject.Properties.Name)
+        $names | Should -Not -Contain 'ScheduleId'
+        $names | Should -Not -Contain 'WindowID'
+        @($names | Select-Object -Unique).Count | Should -Be $names.Count
+    }
+
     It 'writes only the requested columns' {
         $path = Join-Path $TestDrive 'c.csv'
         Export-MaintenanceWindowsCsv -Windows $script:rows -Columns 'WindowName', 'Missing' -OutputPath $path
