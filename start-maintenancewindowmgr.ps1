@@ -1364,6 +1364,7 @@ function Show-NewWindowDialog {
 
     $script:NewWinTarget    = $null
     $script:NewWinOriginalName = $null
+    $script:NewWinScheduleId = $null
     if ($isEdit) {
         $script:NewWinTarget = $script:Collections | Where-Object { $_.CollectionID -eq $Existing.CollectionID } | Select-Object -First 1
         if ($script:NewWinTarget) {
@@ -1374,6 +1375,8 @@ function Show-NewWindowDialog {
         # because ConfigMgr keys maintenance windows by name. Original name kept so
         # we can detect the rename on Save.
         $script:NewWinOriginalName = [string]$Existing.WindowName
+        # The ScheduleId picks the window to change. The name does not: two windows can have the same name.
+        $script:NewWinScheduleId = [string]$Existing.ScheduleId
         $btnPickTargetColl.IsEnabled = $false
         $chkWindowEnabled.IsChecked = [bool]$Existing.IsEnabled
         # Best-effort populate from the existing window's properties.
@@ -1437,7 +1440,7 @@ function Show-NewWindowDialog {
         try {
             $values = @{
                 CollectionId = [string]$coll.CollectionID; CollectionName = [string]$coll.Name; Name = $name
-                OriginalName = [string]$script:NewWinOriginalName; IsEdit = [bool]$isEdit; ScheduleState = $st; StartTime = $startDt
+                OriginalName = [string]$script:NewWinOriginalName; ScheduleId = [string]$script:NewWinScheduleId; IsEdit = [bool]$isEdit; ScheduleState = $st; StartTime = $startDt
                 ApplyTo = $applyTo; IsEnabled = $isEnabled
             }
             $saved = Invoke-SiteAction -Owner $dlg -Title $(if ($isEdit) { 'Save Maintenance Window' } else { 'New Maintenance Window' }) `
@@ -1798,7 +1801,8 @@ function Show-ApplyTemplateDialog {
                 [void](Show-ThemedMessage -Owner $dlg -Title 'Apply Template Cancelled' -Message ("Created on {0} collection(s). Not created on: {1}.`n`nThe created windows stay on their collections." -f @($results | Where-Object { $_.Success }).Count, ($notRun -join ', ')) -Buttons OK -Icon Warn)
             }
             $okCount  = @($results | Where-Object { $_.Success }).Count
-            $failCount = @($results | Where-Object { -not $_.Success }).Count
+            $skipped  = @($results | Where-Object { $_.Skipped })
+            $failCount = @($results | Where-Object { -not $_.Success -and -not $_.Skipped }).Count
             if ($notRun.Count -and -not $applied.CancelStopped) {
                 # No result and no Cancel: the run failed for these collections.
                 $failCount += $notRun.Count
@@ -1807,7 +1811,11 @@ function Show-ApplyTemplateDialog {
                 [void](Show-ThemedMessage -Owner $dlg -Title 'Apply Template Failed' -Message ("Created on {0} collection(s). Not created on: {1}.`n`nThe log file has the details." -f $okCount, ($notRun -join ', ')) -Buttons OK -Icon Error)
             }
             Add-LogLine ('Apply Template "{0}": {1} succeeded, {2} failed.' -f $tpl.Name, $okCount, $failCount)
-            foreach ($r in $results | Where-Object { -not $_.Success }) {
+            if ($skipped.Count -gt 0) {
+                Add-LogLine ('Apply Template "{0}": {1} skipped, a window with this name exists.' -f $tpl.Name, $skipped.Count)
+                foreach ($r in $skipped) { Add-LogLine ('  skipped on {0}' -f $r.CollectionName) }
+            }
+            foreach ($r in $results | Where-Object { -not $_.Success -and -not $_.Skipped }) {
                 Write-Log ('Apply Template "{0}" failed on {1}: {2}' -f $tpl.Name, $r.CollectionName, $r.Error) -Level ERROR -Quiet
                 Add-LogLine ('  failed on {0}. The log file has the details.' -f $r.CollectionName)
             }
@@ -1840,14 +1848,17 @@ $btnRemoveWindow.Add_Click({
     $row = $gridWindows.SelectedItem
     if (-not $row) { Add-LogLine 'Remove: pick a window first.'; return }
     if (-not $script:IsConnectedFromBg) { Add-LogLine 'Remove: refresh first to establish a CM connection.'; return }
-    if (-not (Show-ConfirmDialog -Title 'Remove Maintenance Window' -Message ("Permanently delete window '$($row.WindowName)' from $($row.CollectionName)?") -Owner $window)) {
+    if ([string]::IsNullOrWhiteSpace([string]$row.ScheduleId)) { Add-LogLine 'Remove: the window has no ScheduleId. Refresh the list and try again.'; return }
+    # One row is one window, picked by its ScheduleId. The dialog shows that count.
+    $removeCount = 1
+    if (-not (Show-ConfirmDialog -Title 'Remove Maintenance Window' -Message ("Permanently delete {0} maintenance window from {1}?`n`nWindow: {2}`nScheduleId: {3}" -f $removeCount, $row.CollectionName, $row.WindowName, $row.ScheduleId) -Owner $window)) {
         return
     }
     try {
         $ok = Invoke-SiteAction -Title 'Remove Maintenance Window' -Message ('Removing window {0}...' -f $row.WindowName) `
-            -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName) -ScriptBlock {
-                param($State, $CollectionId, $Name)
-                $State['Result'] = [bool](Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -Confirm:$false)
+            -ArgumentList ([string]$row.CollectionID), ([string]$row.ScheduleId) -ScriptBlock {
+                param($State, $CollectionId, $ScheduleId)
+                $State['Result'] = [bool](Remove-ManagedMaintenanceWindow -CollectionId $CollectionId -ScheduleId $ScheduleId -Confirm:$false)
             }
         if ($ok) {
             Add-LogLine ('Removed window "{0}" from {1}' -f $row.WindowName, $row.CollectionName)
@@ -1899,12 +1910,13 @@ $btnToggleEnabled.Add_Click({
     $row = $gridWindows.SelectedItem
     if (-not $row) { Add-LogLine 'Toggle: pick a window first.'; return }
     if (-not $script:IsConnectedFromBg) { Add-LogLine 'Toggle: refresh first to establish a CM connection.'; return }
+    if ([string]::IsNullOrWhiteSpace([string]$row.ScheduleId)) { Add-LogLine 'Toggle: the window has no ScheduleId. Refresh the list and try again.'; return }
     $newState = -not $row.IsEnabled
     try {
         $ok = Invoke-SiteAction -Title 'Toggle Maintenance Window' -Message ('Changing window {0}...' -f $row.WindowName) `
-            -ArgumentList ([string]$row.CollectionID), ([string]$row.WindowName), ([bool]$newState) -ScriptBlock {
-                param($State, $CollectionId, $Name, $Enabled)
-                $State['Result'] = [bool](Set-ManagedMaintenanceWindow -CollectionId $CollectionId -MaintenanceWindowName $Name -IsEnabled $Enabled)
+            -ArgumentList ([string]$row.CollectionID), ([string]$row.ScheduleId), ([bool]$newState) -ScriptBlock {
+                param($State, $CollectionId, $ScheduleId, $Enabled)
+                $State['Result'] = [bool](Set-ManagedMaintenanceWindow -CollectionId $CollectionId -ScheduleId $ScheduleId -IsEnabled $Enabled)
             }
         if ($ok) { Add-LogLine ('Toggled "{0}" on {1} -> {2}' -f $row.WindowName, $row.CollectionName, $(if ($newState) { 'Enabled' } else { 'Disabled' })) }
         else { Add-LogLine ('Window "{0}" on {1} was not changed. The log file has the details.' -f $row.WindowName, $row.CollectionName) }

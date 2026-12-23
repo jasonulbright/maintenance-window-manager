@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Select a window by its ScheduleId, not its name, for every change.
+- Refuse to remove a window when another window on the collection has its name.
+- Show the count of windows in the Remove confirm dialog.
+- Skip a collection that has a window with the template name. The result says so.
+
 ## [2026.12.19.0035] - 2026-12-19
 
 ## Filter lists and recurrence choices use Title Case

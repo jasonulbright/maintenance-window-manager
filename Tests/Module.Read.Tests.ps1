@@ -61,6 +61,7 @@ Describe 'Get-AllMaintenanceWindows' {
         $r[0].CollectionID | Should -Be 'MCM00001'
         $r[0].WindowName | Should -Be 'Sunday night'
         $r[0].WindowID | Should -Be 'W1'
+        $r[0].ScheduleId | Should -Be 'W1'
         $r[0].Type | Should -Be 'Software Updates'
         $r[0].Recurrence | Should -Be 'Weekly'
         $r[0].Duration | Should -Be '4h 30m'

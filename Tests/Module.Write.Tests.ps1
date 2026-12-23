@@ -9,6 +9,11 @@ BeforeAll {
     $script:Stubs = New-CmStub -Name New-CMMaintenanceWindow, Set-CMMaintenanceWindow, Remove-CMMaintenanceWindow, Get-CMMaintenanceWindow, Convert-CMSchedule, New-CMSchedule
     $global:TestLogs = [System.Collections.ArrayList]::new()
     Mock Write-Log { [void]$global:TestLogs.Add(@{ Message = $Message; Level = $Level }) } -ModuleName MaintWindowMgrCommon
+    # Two windows on one collection can have the same name. Every write picks its window by ScheduleId.
+    function New-FxWindow {
+        param([string]$Id, [string]$Name = 'W', [bool]$Enabled = $true)
+        [PSCustomObject]@{ Name = $Name; ServiceWindowID = $Id; ServiceWindowSchedules = 'abc'; ServiceWindowType = 4; IsEnabled = $Enabled; IsGMT = $false }
+    }
 }
 
 AfterAll {
@@ -65,53 +70,129 @@ Describe 'New-ManagedMaintenanceWindow' {
     }
 }
 
+Describe 'Resolve-MwmWindow' {
+    BeforeEach {
+        $global:Fx = @((New-FxWindow -Id 'ID-1' -Name 'Night'), (New-FxWindow -Id 'ID-2' -Name 'Night'), (New-FxWindow -Id 'ID-3' -Name 'Day'))
+        Mock Get-CMMaintenanceWindow { $global:Fx } -ModuleName MaintWindowMgrCommon
+    }
+
+    It 'selects the window with the ScheduleId when two windows have the same name' {
+        $r = Resolve-MwmWindow -CollectionId 'MCM00001' -ScheduleId 'ID-2'
+        $r.Window.ServiceWindowID | Should -Be 'ID-2'
+        $r.SameNameCount | Should -Be 2
+        Should -Invoke Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'MCM00001' -and -not $MaintenanceWindowName }
+    }
+
+    It 'refuses when no window has the ScheduleId' {
+        $r = Resolve-MwmWindow -CollectionId 'MCM00001' -ScheduleId 'ID-9'
+        $r.Window | Should -BeNullOrEmpty
+        $r.Error | Should -BeLike '*No maintenance window with ScheduleId ID-9*'
+    }
+
+    It 'refuses when two windows have the same ScheduleId' {
+        $global:Fx = @((New-FxWindow -Id 'ID-1' -Name 'A'), (New-FxWindow -Id 'ID-1' -Name 'B'))
+        $r = Resolve-MwmWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1'
+        $r.Window | Should -BeNullOrEmpty
+        $r.Error | Should -BeLike '*2 maintenance windows have ScheduleId ID-1*'
+    }
+
+    It 'refuses an empty ScheduleId without a read' {
+        $r = Resolve-MwmWindow -CollectionId 'MCM00001' -ScheduleId ''
+        $r.Window | Should -BeNullOrEmpty
+        Should -Invoke Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+    }
+}
+
 Describe 'Set-ManagedMaintenanceWindow' {
-    BeforeEach { Mock Set-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon }
+    BeforeEach {
+        $global:Fx = @((New-FxWindow -Id 'ID-1' -Name 'Night'), (New-FxWindow -Id 'ID-2' -Name 'Night'))
+        Mock Get-CMMaintenanceWindow { $global:Fx } -ModuleName MaintWindowMgrCommon
+        Mock Set-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon
+    }
 
     It 'sends only the properties that are given' {
-        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' | Should -BeTrue
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' | Should -BeTrue
         Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -ParameterFilter { $null -eq $Schedule -and $null -eq $ApplyTo -and $null -eq $IsEnabled -and $null -eq $IsUtc }
     }
 
     It 'sends a schedule, an apply-to value and both flags' {
-        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' -Schedule 's' -ApplyTo TaskSequencesOnly -IsEnabled $false -IsUtc 1 | Should -BeTrue
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' -Schedule 's' -ApplyTo TaskSequencesOnly -IsEnabled $false -IsUtc 1 | Should -BeTrue
         Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -ParameterFilter { $Schedule -eq 's' -and $ApplyTo -eq 'TaskSequencesOnly' -and $IsEnabled -eq $false -and $IsUtc -eq $true }
+    }
+
+    It 'changes only the window with the ScheduleId and never passes a name, also when two windows have the same name' {
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-2' -IsEnabled $false | Should -BeTrue
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter {
+            $CollectionId -eq 'MCM00001' -and $MaintenanceWindow.ServiceWindowID -eq 'ID-2' -and -not $MaintenanceWindowName
+        }
+    }
+
+    It 'refuses and changes nothing when <Case>' -ForEach @(
+        @{ Case = 'no window has the ScheduleId'; Id = 'ID-9'; Windows = @([PSCustomObject]@{ Name = 'W'; ServiceWindowID = 'ID-1' }, [PSCustomObject]@{ Name = 'W'; ServiceWindowID = 'ID-2' }) }
+        @{ Case = 'two windows have the ScheduleId'; Id = 'ID-1'; Windows = @([PSCustomObject]@{ Name = 'W'; ServiceWindowID = 'ID-1' }, [PSCustomObject]@{ Name = 'W'; ServiceWindowID = 'ID-1' }) }
+    ) {
+        $global:Fx = $Windows
+        $global:TestLogs.Clear()
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId $Id -IsEnabled $false | Should -BeFalse
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+        @($global:TestLogs | Where-Object { $_.Level -eq 'ERROR' -and $_.Message -like '*No change was made*' }).Count | Should -Be 1
     }
 
     It 'returns false and logs an error when the site refuses' {
         Mock Set-CMMaintenanceWindow { throw 'window not found' } -ModuleName MaintWindowMgrCommon
         $global:TestLogs.Clear()
-        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' -IsEnabled $true | Should -BeFalse
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' -IsEnabled $true | Should -BeFalse
         @($global:TestLogs | Where-Object { $_.Level -eq 'ERROR' -and $_.Message -like '*window not found*' }).Count | Should -Be 1
     }
 
     It 'changes nothing under -WhatIf' {
-        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' -IsEnabled $true -WhatIf | Should -BeFalse
+        Set-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' -IsEnabled $true -WhatIf | Should -BeFalse
         Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 }
 
 Describe 'Remove-ManagedMaintenanceWindow' {
-    BeforeEach { Mock Remove-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon }
+    BeforeEach {
+        $global:Fx = @((New-FxWindow -Id 'ID-1' -Name 'Night'), (New-FxWindow -Id 'ID-3' -Name 'Day'))
+        Mock Get-CMMaintenanceWindow { $global:Fx } -ModuleName MaintWindowMgrCommon
+        Mock Remove-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon
+    }
 
-    It 'removes the window with -Force' {
-        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' | Should -BeTrue
-        Should -Invoke Remove-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'MCM00001' -and $MaintenanceWindowName -eq 'W' -and $Force }
+    It 'removes the window that the ScheduleId selects, by its own name, with wildcards off' {
+        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-3' | Should -BeTrue
+        Should -Invoke Remove-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'MCM00001' -and $MaintenanceWindowName -ceq 'Day' -and $Force -and $DisableWildcardHandling }
+    }
+
+    It 'refuses and removes nothing when two windows have the same name, because the cmdlet removes by name' {
+        $global:Fx = @((New-FxWindow -Id 'ID-1' -Name 'Night'), (New-FxWindow -Id 'ID-2' -Name 'Night'))
+        $global:TestLogs.Clear()
+        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-2' | Should -BeFalse
+        Should -Invoke Remove-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+        @($global:TestLogs | Where-Object { $_.Level -eq 'ERROR' -and $_.Message -like "*have the name 'Night'*" }).Count | Should -Be 1
+    }
+
+    It 'refuses and removes nothing when <Case>' -ForEach @(
+        @{ Case = 'no window has the ScheduleId'; Id = 'ID-9'; Windows = @([PSCustomObject]@{ Name = 'W'; ServiceWindowID = 'ID-1' }) }
+        @{ Case = 'two windows have the ScheduleId'; Id = 'ID-1'; Windows = @([PSCustomObject]@{ Name = 'A'; ServiceWindowID = 'ID-1' }, [PSCustomObject]@{ Name = 'B'; ServiceWindowID = 'ID-1' }) }
+    ) {
+        $global:Fx = $Windows
+        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId $Id | Should -BeFalse
+        Should -Invoke Remove-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 
     It 'returns false when the site refuses' {
         Mock Remove-CMMaintenanceWindow { throw 'no such window' } -ModuleName MaintWindowMgrCommon
-        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' | Should -BeFalse
+        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' | Should -BeFalse
     }
 
     It 'removes nothing under -WhatIf' {
-        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -MaintenanceWindowName 'W' -WhatIf | Should -BeFalse
+        Remove-ManagedMaintenanceWindow -CollectionId 'MCM00001' -ScheduleId 'ID-1' -WhatIf | Should -BeFalse
         Should -Invoke Remove-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 
     It 'rejects an empty <Field>' -ForEach @(
-        @{ Field = 'collection id'; P = @{ CollectionId = ''; MaintenanceWindowName = 'W' } }
-        @{ Field = 'window name'; P = @{ CollectionId = 'MCM00001'; MaintenanceWindowName = '' } }
+        @{ Field = 'collection id'; P = @{ CollectionId = ''; ScheduleId = 'ID-1' } }
+        @{ Field = 'ScheduleId'; P = @{ CollectionId = 'MCM00001'; ScheduleId = '' } }
     ) {
         { Remove-ManagedMaintenanceWindow @P } | Should -Throw
     }
@@ -306,6 +387,49 @@ Describe 'New-WindowFromTemplate' {
         @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A', 'B') -WhatIf).Count | Should -Be 0
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
+
+    It 'skips a collection that has a window with the same name and reports the skip' {
+        $global:Fx = @{ A = @([PSCustomObject]@{ Name = 'night'; ServiceWindowID = 'X1' }); B = @() }
+        Mock Get-CMMaintenanceWindow { $global:Fx[$CollectionId] } -ModuleName MaintWindowMgrCommon
+        $r = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A', 'B'))
+        $r.Count | Should -Be 2
+        $r[0].CollectionID | Should -Be 'A'
+        $r[0].Success | Should -BeFalse
+        $r[0].Skipped | Should -BeTrue
+        $r[0].Error | Should -Be 'Skipped, a window with this name exists'
+        $r[1].Success | Should -BeTrue
+        $r[1].Skipped | Should -BeFalse
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'B' }
+    }
+
+    It 'creates one window when the same template is applied twice' {
+        $global:Fx = @{ A = @() }
+        Mock Get-CMMaintenanceWindow { $global:Fx[$CollectionId] } -ModuleName MaintWindowMgrCommon
+        Mock New-CMMaintenanceWindow { $global:Fx[$CollectionId] = @([PSCustomObject]@{ Name = $Name; ServiceWindowID = 'N1' }); [PSCustomObject]@{ Name = $Name } } -ModuleName MaintWindowMgrCommon
+        $first = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A'))
+        $second = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A'))
+        $first[0].Success | Should -BeTrue
+        $second[0].Skipped | Should -BeTrue
+        $second[0].Error | Should -Be 'Skipped, a window with this name exists'
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+    }
+
+    It 'checks the name that the override gives' {
+        $global:Fx = @{ A = @([PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'X1' }) }
+        Mock Get-CMMaintenanceWindow { $global:Fx[$CollectionId] } -ModuleName MaintWindowMgrCommon
+        $r = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A') -WindowNameOverride 'Special')
+        $r[0].Success | Should -BeTrue
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $Name -eq 'Special' }
+    }
+
+    It 'creates nothing and reports a failure when the existing windows cannot be read' {
+        Mock Get-CMMaintenanceWindow { throw 'provider down' } -ModuleName MaintWindowMgrCommon
+        $r = @(New-WindowFromTemplate -Template $script:tpl -TargetCollections @('A'))
+        $r[0].Success | Should -BeFalse
+        $r[0].Skipped | Should -BeFalse
+        $r[0].Error | Should -BeLike '*provider down*'
+        Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+    }
 }
 
 Describe 'Import-MaintenanceWindowsCsv' {
@@ -409,64 +533,117 @@ Describe 'Import-MaintenanceWindowsCsv' {
 
 Describe 'Copy-MaintenanceWindowToCollections' {
     BeforeEach {
-        $script:src = [PSCustomObject]@{ Name = 'Night'; ServiceWindowSchedules = 'abc'; ServiceWindowType = 4; IsEnabled = $true; IsGMT = $true }
-        Mock Get-CMMaintenanceWindow { $script:src } -ModuleName MaintWindowMgrCommon
-        $global:Fx = $script:src
+        # Two windows have the name Night. The ScheduleId picks the second one.
+        $global:Fx = @(
+            [PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'ID-1'; ServiceWindowSchedules = 'first'; ServiceWindowType = 1; IsEnabled = $false; IsGMT = $false }
+            [PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'ID-2'; ServiceWindowSchedules = 'abc'; ServiceWindowType = 4; IsEnabled = $true; IsGMT = $true })
         Mock Get-CMMaintenanceWindow { $global:Fx } -ModuleName MaintWindowMgrCommon
         Mock Convert-CMSchedule { 'schedule' } -ModuleName MaintWindowMgrCommon
         Mock New-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon
     }
 
-    It 'copies the window to each target with its type, state and time zone' {
-        $r = @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'Night' -TargetCollectionIds @('A', 'B'))
+    It 'copies the window that the ScheduleId selects, with its type, state and time zone, and reads no window by name' {
+        $r = @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-2' -TargetCollectionIds @('A', 'B'))
         ($r | ForEach-Object Success) -join ',' | Should -Be 'True,True'
+        Should -Invoke Convert-CMSchedule -ModuleName MaintWindowMgrCommon -Times 2 -Exactly -ParameterFilter { $ScheduleString -eq 'abc' }
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 2 -Exactly -ParameterFilter { $Name -eq 'Night' -and $ApplyTo -eq 'SoftwareUpdatesOnly' -and $IsEnabled -eq $true -and $IsUtc -eq $true -and $Schedule -eq 'schedule' }
+        Should -Invoke Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'S' -and -not $MaintenanceWindowName }
     }
 
     It 'maps window type <Type> to <Expected>' -ForEach @(@{ Type = 4; Expected = 'SoftwareUpdatesOnly' }, @{ Type = 5; Expected = 'TaskSequencesOnly' }, @{ Type = 1; Expected = 'Any' }) {
-        $global:Fx = [PSCustomObject]@{ Name = 'N'; ServiceWindowSchedules = 'x'; ServiceWindowType = $Type; IsEnabled = $false; IsGMT = $false }
-        $null = Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'N' -TargetCollectionIds @('A')
+        $global:Fx = @([PSCustomObject]@{ Name = 'N'; ServiceWindowID = 'ID-1'; ServiceWindowSchedules = 'x'; ServiceWindowType = $Type; IsEnabled = $false; IsGMT = $false })
+        $null = Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-1' -TargetCollectionIds @('A')
         $global:ExpectedApplyTo = $Expected
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $ApplyTo -ceq $global:ExpectedApplyTo -and $IsEnabled -eq $false }
     }
 
-    It 'returns nothing and logs an error when the source window does not exist' {
-        $global:Fx = $null
-        @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'Nope' -TargetCollectionIds @('A')).Count | Should -Be 0
+    It 'returns nothing and copies nothing when <Case>' -ForEach @(
+        @{ Case = 'the source window does not exist'; Windows = @() }
+        @{ Case = 'no window has the ScheduleId'; Windows = @([PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'ID-1' }) }
+        @{ Case = 'two windows have the ScheduleId'; Windows = @([PSCustomObject]@{ Name = 'A'; ServiceWindowID = 'ID-9' }, [PSCustomObject]@{ Name = 'B'; ServiceWindowID = 'ID-9' }) }
+    ) {
+        $global:Fx = $Windows
+        @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-9' -TargetCollectionIds @('A')).Count | Should -Be 0
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 
     It 'continues after a refused target and reports it (partial failure)' {
         Mock New-CMMaintenanceWindow { if ($CollectionId -eq 'B') { throw 'refused' } } -ModuleName MaintWindowMgrCommon
-        $r = @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'Night' -TargetCollectionIds @('A', 'B', 'C'))
+        $r = @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-2' -TargetCollectionIds @('A', 'B', 'C'))
         ($r | ForEach-Object Success) -join ',' | Should -Be 'True,False,True'
         $r[1].Error | Should -BeLike '*refused*'
     }
 
     It 'lets a source lookup failure reach the caller' {
         Mock Get-CMMaintenanceWindow { throw 'provider down' } -ModuleName MaintWindowMgrCommon
-        { Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'Night' -TargetCollectionIds @('A') } | Should -Throw '*provider down*'
+        { Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-2' -TargetCollectionIds @('A') } | Should -Throw '*provider down*'
     }
 
     It 'copies nothing under -WhatIf' {
-        @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceWindowName 'Night' -TargetCollectionIds @('A', 'B') -WhatIf).Count | Should -Be 0
+        @(Copy-MaintenanceWindowToCollections -SourceCollectionId 'S' -SourceScheduleId 'ID-2' -TargetCollectionIds @('A', 'B') -WhatIf).Count | Should -Be 0
         Should -Invoke New-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 }
 
 Describe 'Set-BulkWindowEnabled' {
-    BeforeEach { Mock Set-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon }
+    BeforeEach {
+        $global:Fx = @{
+            A = @([PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'A-1' }, [PSCustomObject]@{ Name = 'Night'; ServiceWindowID = 'A-2' })
+            B = @([PSCustomObject]@{ Name = 'W2'; ServiceWindowID = 'B-1' })
+            C = @([PSCustomObject]@{ Name = 'W3'; ServiceWindowID = 'C-1' })
+        }
+        Mock Get-CMMaintenanceWindow { $global:Fx[$CollectionId] } -ModuleName MaintWindowMgrCommon
+        Mock Set-CMMaintenanceWindow { } -ModuleName MaintWindowMgrCommon
+    }
 
-    It 'sets the state of every window and reports each' {
-        $recs = @([PSCustomObject]@{ CollectionID = 'A'; WindowName = 'W1' }, [PSCustomObject]@{ CollectionID = 'B'; WindowName = 'W2' })
+    It 'sets the state of every window by its ScheduleId and reports each' {
+        $recs = @([PSCustomObject]@{ CollectionID = 'A'; WindowName = 'Night'; ScheduleId = 'A-2' }, [PSCustomObject]@{ CollectionID = 'B'; WindowName = 'W2'; ScheduleId = 'B-1' })
         $r = @(Set-BulkWindowEnabled -WindowRecords $recs -Enabled $false)
         ($r | ForEach-Object Success) -join ',' | Should -Be 'True,True'
-        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 2 -Exactly -ParameterFilter { $IsEnabled -eq $false }
+        ($r | ForEach-Object ScheduleId) -join ',' | Should -Be 'A-2,B-1'
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 2 -Exactly -ParameterFilter { $IsEnabled -eq $false -and -not $MaintenanceWindowName }
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'A' -and $MaintenanceWindow.ServiceWindowID -eq 'A-2' }
+    }
+
+    It 'changes only the selected window when two windows have the same name' {
+        $recs = @([PSCustomObject]@{ CollectionID = 'A'; WindowName = 'Night'; ScheduleId = 'A-1' })
+        $null = Set-BulkWindowEnabled -WindowRecords $recs -Enabled $true
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly -ParameterFilter { $MaintenanceWindow.ServiceWindowID -eq 'A-2' }
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $MaintenanceWindow.ServiceWindowID -eq 'A-1' }
+    }
+
+    It 'reads the windows of a collection once for several records' {
+        $recs = @([PSCustomObject]@{ CollectionID = 'A'; ScheduleId = 'A-1' }, [PSCustomObject]@{ CollectionID = 'A'; ScheduleId = 'A-2' })
+        $null = Set-BulkWindowEnabled -WindowRecords $recs -Enabled $true
+        Should -Invoke Get-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 2 -Exactly
+    }
+
+    It 'refuses a record without a ScheduleId or with an unknown ScheduleId and goes on' {
+        $recs = @(
+            [PSCustomObject]@{ CollectionID = 'A'; WindowName = 'Night' }
+            [PSCustomObject]@{ CollectionID = 'B'; WindowName = 'W2'; ScheduleId = 'B-9' }
+            [PSCustomObject]@{ CollectionID = 'C'; WindowName = 'W3'; ScheduleId = 'C-1' })
+        $r = @(Set-BulkWindowEnabled -WindowRecords $recs -Enabled $true)
+        ($r | ForEach-Object Success) -join ',' | Should -Be 'False,False,True'
+        $r[0].Error | Should -BeLike '*no ScheduleId*'
+        $r[1].Error | Should -BeLike '*No maintenance window with ScheduleId B-9*'
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+    }
+
+    It 'refuses a record whose ScheduleId matches two windows' {
+        $global:Fx['A'] = @([PSCustomObject]@{ Name = 'X'; ServiceWindowID = 'A-1' }, [PSCustomObject]@{ Name = 'Y'; ServiceWindowID = 'A-1' })
+        $r = @(Set-BulkWindowEnabled -WindowRecords @([PSCustomObject]@{ CollectionID = 'A'; ScheduleId = 'A-1' }) -Enabled $true)
+        $r[0].Success | Should -BeFalse
+        Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 
     It 'continues after a failure (partial failure)' {
         Mock Set-CMMaintenanceWindow { if ($CollectionId -eq 'B') { throw 'locked' } } -ModuleName MaintWindowMgrCommon
-        $recs = @('A', 'B', 'C') | ForEach-Object { [PSCustomObject]@{ CollectionID = $_; WindowName = "W$_" } }
+        $recs = @(
+            [PSCustomObject]@{ CollectionID = 'A'; WindowName = 'Night'; ScheduleId = 'A-1' }
+            [PSCustomObject]@{ CollectionID = 'B'; WindowName = 'W2'; ScheduleId = 'B-1' }
+            [PSCustomObject]@{ CollectionID = 'C'; WindowName = 'W3'; ScheduleId = 'C-1' })
         $r = @(Set-BulkWindowEnabled -WindowRecords $recs -Enabled $true)
         ($r | ForEach-Object Success) -join ',' | Should -Be 'True,False,True'
         $r[1].Error | Should -BeLike '*locked*'
@@ -477,7 +654,7 @@ Describe 'Set-BulkWindowEnabled' {
     }
 
     It 'changes nothing under -WhatIf' {
-        @(Set-BulkWindowEnabled -WindowRecords @([PSCustomObject]@{ CollectionID = 'A'; WindowName = 'W' }) -Enabled $true -WhatIf).Count | Should -Be 0
+        @(Set-BulkWindowEnabled -WindowRecords @([PSCustomObject]@{ CollectionID = 'A'; ScheduleId = 'A-1' }) -Enabled $true -WhatIf).Count | Should -Be 0
         Should -Invoke Set-CMMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 }
@@ -517,9 +694,28 @@ Describe 'Cancel of Apply Template and the one-change save (Q-143)' {
         Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
         Mock New-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $null }
         $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
-        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'New' -OriginalName 'Old' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'New' -OriginalName 'Old' -ScheduleId 'ID-1' -IsEdit -ScheduleState $state -StartTime (Get-Date)
         $r.Ok | Should -BeFalse
         $r.Message | Should -Match 'old window deleted but new one did not create'
-        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly
+        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $ScheduleId -eq 'ID-1' }
+    }
+
+    It 'updates an edited window by its ScheduleId, not by its name' {
+        Mock Set-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'Same' -OriginalName 'Same' -ScheduleId 'ID-2' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeTrue
+        Should -Invoke Set-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 1 -Exactly -ParameterFilter { $CollectionId -eq 'MCM00001' -and $ScheduleId -eq 'ID-2' }
+    }
+
+    It 'refuses an edit without a ScheduleId and changes nothing' {
+        Mock Set-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        Mock Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon { $true }
+        $state = @{ Recurrence = 'Daily'; Hour = 2; Minute = 0; DurationHours = 1; DurationMinutes = 0; DayOfWeek = 'Monday'; WeekOrder = 'First'; DayOfMonth = 1; IsUtc = $false; PatchTuesdayOffset = 0 }
+        $r = Save-MwmWindow -CollectionId 'MCM00001' -CollectionName 'C' -Name 'New' -OriginalName 'Old' -IsEdit -ScheduleState $state -StartTime (Get-Date)
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match 'no ScheduleId'
+        Should -Invoke Set-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
+        Should -Invoke Remove-ManagedMaintenanceWindow -ModuleName MaintWindowMgrCommon -Times 0 -Exactly
     }
 }

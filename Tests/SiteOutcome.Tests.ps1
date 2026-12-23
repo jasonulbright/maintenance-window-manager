@@ -62,7 +62,7 @@ Describe 'Remove and toggle of a window state the real result' {
         @{ Button = 'btnToggleEnabled'; Failed = 'was not changed'; Done = 'Toggled' }
     ) {
         function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; return $script:SoResult }
-        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; IsEnabled = $true } }
+        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-7'; IsEnabled = $true } }
         $window = $null
         $handler = Get-ClickHandler -Within $script:SoAst -Button $Button
         $script:SoResult = $false
@@ -74,6 +74,49 @@ Describe 'Remove and toggle of a window state the real result' {
         $script:SoResult = $true
         & $handler
         $script:SoLog[0] | Should -Match $Done
+    }
+
+    It '<Button> sends the ScheduleId of the selected row to the site, not the name' -ForEach @(@{ Button = 'btnRemoveWindow' }, @{ Button = 'btnToggleEnabled' }) {
+        function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ScriptBlock; $script:SoArgs = @($ArgumentList); return $true }
+        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-7'; IsEnabled = $true } }
+        $window = $null
+        $script:SoArgs = @()
+        & (Get-ClickHandler -Within $script:SoAst -Button $Button)
+        $script:SoArgs[0] | Should -Be 'XYZ00001'
+        $script:SoArgs[1] | Should -Be 'ID-7'
+        $script:SoArgs | Should -Not -Contain 'Night'
+    }
+
+    It '<Button> refuses a row without a ScheduleId and does not call the site' -ForEach @(@{ Button = 'btnRemoveWindow' }, @{ Button = 'btnToggleEnabled' }) {
+        function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; $script:SoCalled = $true; return $true }
+        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; IsEnabled = $true } }
+        $window = $null
+        $script:SoCalled = $false
+        & (Get-ClickHandler -Within $script:SoAst -Button $Button)
+        $script:SoCalled | Should -BeFalse
+        $script:SoLog[0] | Should -Match 'has no ScheduleId'
+    }
+
+    It 'the Remove confirm dialog shows the count of windows that it removes' {
+        function Show-ConfirmDialog { param($Title, $Message, $Owner) $null = $Title, $Owner; $script:SoConfirm = [string]$Message; return $false }
+        function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; $script:SoCalled = $true; return $true }
+        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-7'; IsEnabled = $true } }
+        $window = $null
+        $script:SoCalled = $false
+        & (Get-ClickHandler -Within $script:SoAst -Button 'btnRemoveWindow')
+        $script:SoConfirm | Should -Match 'delete 1 maintenance window from Pilot'
+        $script:SoConfirm | Should -Match 'ID-7'
+        $script:SoCalled | Should -BeFalse
+    }
+
+    It 'the Toggle button asks for no confirmation' {
+        function Show-ConfirmDialog { param($Title, $Message, $Owner) $null = $Title, $Message, $Owner; $script:SoAsked = $true; return $true }
+        function Invoke-SiteAction { param($Title, $Message, $ArgumentList, $ScriptBlock) $null = $Title, $Message, $ArgumentList, $ScriptBlock; return $true }
+        $gridWindows = [pscustomobject]@{ SelectedItem = [pscustomobject]@{ WindowName = 'Night'; CollectionName = 'Pilot'; CollectionID = 'XYZ00001'; ScheduleId = 'ID-7'; IsEnabled = $true } }
+        $window = $null
+        $script:SoAsked = $false
+        & (Get-ClickHandler -Within $script:SoAst -Button 'btnToggleEnabled')
+        $script:SoAsked | Should -BeFalse
     }
 }
 
@@ -108,6 +151,17 @@ Describe 'Apply Template says cancelled only when Cancel stopped the run' {
         $script:SoMessages -join '|' | Should -Be 'Apply Template Cancelled'
         $script:SoLog -join '|' | Should -Match 'cancelled: no window was created on 1 collection\(s\): Two'
         $script:SoLog -join '|' | Should -Match '1 succeeded, 0 failed'
+    }
+
+    It 'reports a skipped collection as skipped and not as failed' {
+        Invoke-ApplyHandler -Rows @(
+            [pscustomobject]@{ CollectionID = 'XYZ00001'; CollectionName = 'One'; Success = $true; Skipped = $false; Error = '' }
+            [pscustomobject]@{ CollectionID = 'XYZ00002'; CollectionName = 'Two'; Success = $false; Skipped = $true; Error = 'Skipped, a window with this name exists' }) -CancelStopped $false
+        $script:SoMessages.Count | Should -Be 0
+        $script:SoLog -join '|' | Should -Match '1 succeeded, 0 failed'
+        $script:SoLog -join '|' | Should -Match '1 skipped, a window with this name exists'
+        $script:SoLog -join '|' | Should -Match 'skipped on Two'
+        $script:SoLog -join '|' | Should -Not -Match 'failed on'
     }
 
     It 'shows no message when every collection has its window' {
