@@ -10,6 +10,12 @@
 - Skip a collection that has a window with the template name. The result says so.
 - Skip a new window or a rename when the collection has a window with that name.
 - Warn in the Remove dialog when more than one window has the name.
+- Add a quote before a CSV cell that starts like a formula.
+- Replace the CSV file in one step, so an interrupted export keeps the old file.
+
+### Fixed
+
+- Restart the tool correctly when its folder name has a space.
 
 ## [2026.12.19.0035] - 2026-12-19
 
