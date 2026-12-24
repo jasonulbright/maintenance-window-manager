@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2026.12.24.0036] - 2026-12-24
+
+## 11 fixes for window changes by ID, duplicate names and CSV export
+
 ### Changed
 
 - Select a window by its ScheduleId, not its name, for every change.
