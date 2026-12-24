@@ -19,7 +19,7 @@
 
 .NOTES
     ScriptName : start-maintenancewindowmgr.ps1
-    Version    : 2026.12.19.0035
+    Version    : 2026.12.24.0036
     Updated    : 2026-11-06
 #>
 
