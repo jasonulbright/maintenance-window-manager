@@ -16,6 +16,8 @@
 ### Fixed
 
 - Restart the tool correctly when its folder name has a space.
+- Keep a lone minus or plus sign in a CSV cell without a quote.
+- Show only the write error when a CSV export path has an illegal character.
 
 ## [2026.12.19.0035] - 2026-12-19
 
