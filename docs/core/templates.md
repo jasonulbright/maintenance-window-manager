@@ -56,6 +56,8 @@ Select a template and select **Delete...**. A confirmation asks first. The log s
 
 2. Pick the collection, confirm the window name and select **Apply**.
 
+The tool skips a collection that already has a window with this name. The log shows `Apply Template "<name>": <count> skipped, a window with this name exists.` and one line for each skipped collection.
+
 This guide opened the New, Edit and Apply dialogs and selected **Cancel**. It did not save, delete or apply a template.
 
 ## Options and settings of this page

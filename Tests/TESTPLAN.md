@@ -28,6 +28,14 @@ Window guard: `Window.Tests.ps1` opens windows only when the environment variabl
 | Window guard | `WindowGuard.Tests.ps1` | The guard with injected opt-in values (1 allows, empty, 0 and other values refuse, reason text), with the real environment, the check that the guard has no ComputerName parameter, the session refusal, and the guard on every top-level `Describe` of every window test file. Opens no window |
 | Lab | `Lab/Invoke-MaintenanceWindowLab.ps1` | Two ZZTEST- collections on a lab machine: every schedule type, create, update, bulk enable, copy, template, CSV preview, remove, WhatIf. Checks that no other maintenance window changed |
 
+## Tests added on 2026-12-23 and after
+
+The counts at the top do not include these files.
+
+| File | What it covers |
+|---|---|
+| `StaGuard.Tests.ps1` | The relaunch of the start script in a single-threaded apartment |
+
 ## Defects found
 
 | # | What | Fix |

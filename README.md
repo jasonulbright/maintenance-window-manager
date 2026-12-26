@@ -106,6 +106,7 @@ maintenance-window-manager/
 
 - Built-in collections (SMS prefix) are filtered out of target pickers so you can't accidentally apply a window to system collections.
 - Confirmation dialogs before every destructive operation (window removal, template deletion).
+- The tool selects a window by its ScheduleId for every change. It refuses a remove when another window on the collection has the same name, and it does not create a second window with a name that the collection has.
 - Rename = delete + recreate. The app logs the original name before deletion so you can recover the spec from the session log if the recreate fails.
 - All Configuration Manager data access uses supported ConfigurationManager PowerShell cmdlets (Get-CMDeviceCollection, Get-CMMaintenanceWindow, New-CMMaintenanceWindow, Set-CMMaintenanceWindow, Remove-CMMaintenanceWindow). No direct WMI queries.
 
