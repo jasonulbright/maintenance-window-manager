@@ -25,7 +25,11 @@ None.
 | `Validation: target collection required.` and `Validation: window name required.` | Log | A field of the dialog is empty. | Fill the field. |
 | `Create returned null -- check log for details.` and `Schedule creation returned null.` | Log | The site refused the window or the schedule. | Review the log lines before this message. |
 | `The window was not updated -- check the log for details. The dialog stays open.` | Dialog | The site refused the change. | Review the log. Correct the values. |
-| `Rename aborted: failed to remove the old window.` | Log | The delete of the old window failed. The old window stays. | Review the log. |
+| `Rename aborted: failed to remove the old window.` | Log | The delete of the old window failed, or another window has the same name. The old window stays. | Review the log. |
+| `Rename aborted: a window with the name "<name>" exists on <collection>. Nothing changed.` | Log | The new name is in use on the collection. | Type a different name. |
+| `Skipped, a window with this name exists on <collection>. Nothing changed.` | Log | **New Window...** found a window with this name. | Type a different name, or edit that window. |
+| `Apply Template "<name>": <count> skipped, a window with this name exists.` | Log | The listed collections have a window with the template name. | No action is necessary. |
+| `Not removed: <count> maintenance windows on collection <id> have the name '<name>'.` | Log | The site removes a window by name. | Remove the other windows in the console. |
 | `Rename failed: old window deleted but new one did not create. Check log.` | Log | The new window was refused after the delete. | Create the window again. |
 | `Apply Template: pick at least one target collection.` | Log | The target list is empty. | Add a target. |
 | `Apply Template: no templates loaded. Reload templates first.` | Log | No template file loaded. | Check the `Templates` folder and select **Reload Templates**. |
