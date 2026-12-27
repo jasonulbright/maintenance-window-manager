@@ -65,6 +65,18 @@ Describe 'The capture tool never touches the lock of another owner' {
         $script:LockAst = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
         $script:LockCode = [regex]::Replace((Get-Content -LiteralPath $path -Raw), '(?s)<#.*?#>', '')
         $script:LockTry = $script:LockAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $null -ne $n.Finally }, $false) | Select-Object -First 1
+        # The remote blocks of the tool, run here against a lock file in TestDrive.
+        $script:PollBlock = $script:LockTry.Body.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'LastWriteTime = Get-Date' }, $true).ScriptBlock.GetScriptBlock()
+        $script:ReleaseBlock = $script:LockTry.Finally.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Remove-Item -LiteralPath \$path' }, $true).ScriptBlock.GetScriptBlock()
+        $script:Own = 'this-app|1|2026-01-01T00:00:00'
+        $script:Foreign = 'another-app|2|2026-01-01T00:00:00'
+        $script:Old = [datetime]'2026-01-01T12:00:00'
+        function Set-TestLock([string]$Text) {
+            $file = Join-Path $TestDrive 'capture.lock'
+            Set-Content -LiteralPath $file -Value $Text
+            (Get-Item -LiteralPath $file).LastWriteTime = $script:Old
+            $file
+        }
     }
 
     It 'never renames, removes or rewrites a held lock in the wait loop, whatever its age' {
@@ -74,15 +86,62 @@ Describe 'The capture tool never touches the lock of another owner' {
         ([regex]::Matches($script:LockCode, 'Remove-Item -LiteralPath \$path')).Count | Should -Be 1
     }
 
-    It 'touches only its own lock and stops the run when the lock is lost' {
-        $script:LockCode | Should -Match '\.Trim\(\) -ne \$token\) \{ throw ''The capture lock is lost\.'' \}\s+\$lock\.LastWriteTime = Get-Date'
+    It 'leaves the content and the write time of a foreign lock in the poll, and reports the lock as lost' {
+        $file = Set-TestLock $script:Foreign
+        $before = [IO.File]::ReadAllText($file)
+        { & $script:PollBlock $TestDrive $file 'GuideShots-test-none' $script:Own } | Should -Throw 'The capture lock is lost.'
+        [IO.File]::ReadAllText($file) | Should -BeExactly $before
+        (Get-Item -LiteralPath $file).LastWriteTime | Should -Be $script:Old
+    }
+
+    It 'refreshes its own lock in the poll and keeps its content' {
+        $file = Set-TestLock $script:Own
+        $before = [IO.File]::ReadAllText($file)
+        $null = & $script:PollBlock $TestDrive $file 'GuideShots-test-none' $script:Own
+        [IO.File]::ReadAllText($file) | Should -BeExactly $before
+        (Get-Item -LiteralPath $file).LastWriteTime | Should -BeGreaterThan $script:Old
+    }
+
+    It 'does not count one failed lock read as a lost lock' {
+        $file = Set-TestLock $script:Own
+        $handle = [IO.File]::Open($file, 'Open', 'ReadWrite', 'None')
+        try { { & $script:PollBlock $TestDrive $file 'GuideShots-test-none' $script:Own } | Should -Not -Throw }
+        finally { $handle.Close() }
+    }
+
+    It 'leaves a foreign lock in the release, content and write time unchanged' {
+        $file = Set-TestLock $script:Foreign
+        $before = [IO.File]::ReadAllText($file)
+        & $script:ReleaseBlock $file $script:Own
+        [IO.File]::ReadAllText($file) | Should -BeExactly $before
+        (Get-Item -LiteralPath $file).LastWriteTime | Should -Be $script:Old
+    }
+
+    It 'removes its own lock in the release' {
+        $file = Set-TestLock $script:Own
+        & $script:ReleaseBlock $file $script:Own
+        Test-Path -LiteralPath $file | Should -BeFalse
+    }
+
+    It 'runs the release whatever the lock flag says' {
+        $node = $script:LockTry.Finally.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Remove-Item -LiteralPath \$path' }, $true)
+        for ($parent = $node.Parent; $parent; $parent = $parent.Parent) {
+            if ($parent -is [System.Management.Automation.Language.IfStatementAst]) { ($parent.Clauses | ForEach-Object { $_.Item1.Extent.Text }) -join ' ' | Should -Not -Match 'haveLock' }
+        }
+    }
+
+    It 'compares the token before it registers the scheduled task' {
+        $script:LockCode | Should -Match '\.Trim\(\) -ne \$token\) \{ throw ''The capture lock is lost\.'' \}\s+Register-ScheduledTask'
+    }
+
+    It 'stops the run when the lock is lost' {
         $script:LockCode | Should -Match '-match ''The capture lock is lost''\) \{ \$haveLock = \$false; \$lockLost = \$true \}'
         ([regex]::Matches($script:LockCode, 'LastWriteTime = Get-Date')).Count | Should -Be 1
-        ([regex]::Matches($script:LockCode, "throw 'The capture lock is lost\.'")).Count | Should -Be 2
+        ([regex]::Matches($script:LockCode, "throw 'The capture lock is lost\.'")).Count | Should -Be 3
     }
 
     It 'stops no task, stops no process and deletes no folder without its lock' {
-        $guards = @($script:LockTry.Finally.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -match '\$haveLock' }, $true))
+        $guards = @($script:LockTry.Finally.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -in '$haveLock', '$session -and $haveLock' }, $true))
         $outside = $script:LockTry.Finally.Extent.Text
         $outside | Should -Match 'Unregister-ScheduledTask'
         foreach ($g in $guards) { $outside = $outside.Replace($g.Extent.Text, '') }
@@ -91,7 +150,7 @@ Describe 'The capture tool never touches the lock of another owner' {
 
     It 'checks the lock again before the cleanup' {
         $finally = $script:LockTry.Finally.Extent.Text
-        $finally | Should -Match 'if \(\$held -ne \$lock(Text|Token)\) \{ \$haveLock = \$false; \$lockLost = \$true \}'
+        $finally | Should -Match 'if \(\$null -ne \$held -and \$held -ne \$lock(Text|Token)\) \{ \$haveLock = \$false; \$lockLost = \$true \}'
         $finally | Should -Match 'Invoke-Command \$session \$stopOwnRun'
         $script:LockCode | Should -Match '\[void\]\$ownIds\.Add\('
     }
