@@ -6,6 +6,8 @@ $script:ThemeProperty = @('FontSize', 'FontWeight', 'FontStyle', 'TextDecoration
 $script:BannedPattern = '(?i)\b(easily|simply|seamless(ly)?|powerful|robust|streamline[sd]?|streamlining|quickly|just|effortless(ly)?|intuitive(ly)?|handy|helps you|allows you to)\b'
 $script:XamlNamespace = 'http://schemas.microsoft.com/winfx/2006/xaml/presentation'
 
+. "$PSScriptRoot\SourceFiles.ps1"
+
 # The path of a file relative to the repository root. A worktree lives under .claude, so a filter
 # on the full path would match every file. A filter on the relative path does not.
 function Get-RelativeRepoPath {
@@ -50,7 +52,7 @@ function Get-SetterValue {
 
 # The script files of the app: the start script and the module. The tests, the tools and the vendored library are outside.
 function Get-AppScriptFile {
-    $files = @(Get-ChildItem -LiteralPath $script:RepoRoot -File -Recurse | Where-Object {
+    $files = @(Get-ChildItem -LiteralPath $script:RepoRoot -File -Recurse | Select-SourceFile -Root $script:RepoRoot | Where-Object {
             $rel = Get-RelativeRepoPath $_.FullName
             $_.Extension -in '.ps1', '.psm1' -and $_.Name -notlike '*.Tests.ps1' -and $rel -notmatch '^(\.claude|\.git|Tests|tools|Lib|Logs)([\\/]|$)'
         })
@@ -73,7 +75,7 @@ function Get-SharedStyleXaml {
 # A here-string counts as XAML when its first tag declares the WPF namespace.
 function Get-XamlDocument {
     $docs = @()
-    foreach ($f in @(Get-ChildItem -LiteralPath $script:RepoRoot -Filter '*.xaml' -File -Recurse | Where-Object { (Get-RelativeRepoPath $_.FullName) -notmatch '^(\.claude|\.git)([\\/]|$)' })) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $script:RepoRoot -Filter '*.xaml' -File -Recurse | Select-SourceFile -Root $script:RepoRoot | Where-Object { (Get-RelativeRepoPath $_.FullName) -notmatch '^(\.claude|\.git)([\\/]|$)' })) {
         $docs += [PSCustomObject]@{ Source = $f.Name; Text = (Get-Content -LiteralPath $f.FullName -Raw) }
     }
     foreach ($f in @(Get-AppScriptFile)) {

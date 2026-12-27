@@ -13,6 +13,7 @@
 
 
 BeforeAll {
+    . "$PSScriptRoot\SourceFiles.ps1"
     $script:Root = Split-Path -Path $PSScriptRoot -Parent
     $script:XamlNs = 'http://schemas.microsoft.com/winfx/2006/xaml'
 
@@ -46,7 +47,7 @@ BeforeAll {
     # Every XAML document of the app: each .xaml file and each XAML here-string of a script or module.
     function Get-XamlDocument {
         $skip = '\\(Tests|tools|docs|Lib|\.git|\.github|\.claude|TestResults)\\'
-        $files = @(Get-ChildItem -LiteralPath $script:Root -Recurse -File -Include '*.xaml', '*.ps1', '*.psm1' |
+        $files = @(Get-ChildItem -LiteralPath $script:Root -Recurse -File -Include '*.xaml', '*.ps1', '*.psm1' | Select-SourceFile -Root $script:Root |
                 Where-Object { $_.FullName.Substring($script:Root.Length) -notmatch $skip })
         $docs = New-Object System.Collections.Generic.List[object]
         foreach ($f in $files) {
@@ -286,7 +287,7 @@ BeforeAll {
     }
 
     $script:Documents = Get-XamlDocument
-    $script:ScriptFiles = @(Get-ChildItem -LiteralPath $script:Root -Recurse -File -Include '*.ps1', '*.psm1' |
+    $script:ScriptFiles = @(Get-ChildItem -LiteralPath $script:Root -Recurse -File -Include '*.ps1', '*.psm1' | Select-SourceFile -Root $script:Root |
             Where-Object { $_.FullName.Substring($script:Root.Length) -notmatch '\\(Tests|tools|docs|Lib|\.git|\.github|\.claude|TestResults)\\' })
     $script:AppAst = Get-ScriptAst -Path (Join-Path $script:Root $script:AppScript)
 }
