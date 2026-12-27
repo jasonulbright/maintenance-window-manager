@@ -81,7 +81,7 @@ $haveLock = $false
 # task. It deletes nothing. When the new holder is a capture of this app, the task and the ledger of the folder are its own.
 $stopOwnRun = {
     param($ids, $ledger, $task, $lockPath, $app)
-    $sameApp = ([string](Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue)).Trim() -like "$app|*"
+    $sameApp = "$(Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue)".Trim() -like "$app|*"
     $own = @($ids)
     if (-not $sameApp -and (Test-Path -LiteralPath $ledger)) { $own += @(Get-Content -LiteralPath $ledger) }
     foreach ($line in $own) {
@@ -116,7 +116,7 @@ try {
                 $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
                 if (-not $item) { 'gone' }
                 else {
-                    $held = ([string](Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue)).Trim()
+                    $held = "$(Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue)".Trim()
                     'held: {0}|{1}' -f [int]((Get-Date) - $item.LastWriteTime).TotalMinutes, $held
                 }
             }
