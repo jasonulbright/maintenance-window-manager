@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Never remove or change the capture lock of another owner.
+- Stop a guide capture that loses its lock, and keep other files.
+
 ## [2026.12.24.0036] - 2026-12-24
 
 ## 11 fixes for window changes by ID, duplicate names and CSV export
