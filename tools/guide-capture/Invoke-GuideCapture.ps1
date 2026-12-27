@@ -142,15 +142,18 @@ try {
             if (Test-Path $d) { Remove-Item $d -Recurse -Force }
             New-Item -ItemType Directory $d, (Join-Path $d 'ui') -Force | Out-Null
         } -ArgumentList $dest, $lockPath, $lockText
+        # The lock is checked again before the files are copied.
+        Invoke-Command $session { param($lock, $token) if (-not (Test-Path -LiteralPath $lock) -or ([string](Get-Content -LiteralPath $lock -Raw -ErrorAction Stop)).Trim() -ne $token) { throw 'The capture lock is lost.' } } -ArgumentList $lockPath, $lockText
         foreach ($item in Get-ChildItem -LiteralPath $repo -Force | Where-Object { $_.Name -notin '.git', '.claude', '.github', '.vs', '.vscode', '.idea', 'node_modules', 'TestOutput', 'Logs', 'History', 'Reports', 'screenshots', 'TestResults', 'docs', 'Tests', 'tools' -and $_.Name -notlike '*.prefs.json' -and $_.Name -notlike '*.windowstate.json' -and $_.Name -notlike '*.lastscan.json' -and $_.Name -notlike '*.suppressions.json' -and $_.Name -notlike '*.local.*' -and $_.Name -notlike '*.png' }) {
             Copy-Item -LiteralPath $item.FullName -Destination "$dest\$($item.Name)" -ToSession $session -Recurse -Force
         }
         Copy-Item (Join-Path $here 'guilib.ps1') (Join-Path $root 'ui\guilib.ps1') -ToSession $session -Force
         Copy-Item (Join-Path $here 'main.ps1') (Join-Path $root 'ui\main.ps1') -ToSession $session -Force
         Copy-Item (Join-Path $here $run.Steps) (Join-Path $root 'ui\steps.ps1') -ToSession $session -Force
-        Invoke-Command $session { param($j, $r) Set-Content (Join-Path $r 'ui\capture.json') $j -Encoding UTF8 } -ArgumentList $settings, $root
+        Invoke-Command $session { param($j, $r, $lockFile, $token) if (-not (Test-Path -LiteralPath $lockFile) -or ([string](Get-Content -LiteralPath $lockFile -Raw -ErrorAction Stop)).Trim() -ne $token) { throw 'The capture lock is lost.' }; Set-Content (Join-Path $r 'ui\capture.json') $j -Encoding UTF8 } -ArgumentList $settings, $root, $lockPath, $lockText
         Invoke-Command $session -ScriptBlock {
             param($a, $user, $json, $prefsName, $r, $task, $lockFile, $token)
+            if (-not (Test-Path -LiteralPath $lockFile) -or ([string](Get-Content -LiteralPath $lockFile -Raw -ErrorAction Stop)).Trim() -ne $token) { throw 'The capture lock is lost.' }
             if ($json) { Set-Content (Join-Path $r $prefsName) $json -Encoding UTF8 }
             Remove-Item (Join-Path $r 'ui\out') -Recurse -Force -ErrorAction SilentlyContinue
             $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$r\ui\main.ps1`" -GuideRoot `"$r`""

@@ -68,6 +68,9 @@ Describe 'The capture tool never touches the lock of another owner' {
         # The remote blocks of the tool, run here against a lock file in TestDrive.
         $script:PollBlock = $script:LockTry.Body.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'LastWriteTime = Get-Date' }, $true).ScriptBlock.GetScriptBlock()
         $script:ReleaseBlock = $script:LockTry.Finally.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Remove-Item -LiteralPath \$path' }, $true).ScriptBlock.GetScriptBlock()
+        # The poll block reads the scheduled task. These tests need no task of the machine.
+        Mock Get-ScheduledTask { }
+        Mock Get-ScheduledTaskInfo { }
         $script:Own = 'this-app|1|2026-01-01T00:00:00'
         $script:Foreign = 'another-app|2|2026-01-01T00:00:00'
         $script:Old = [datetime]'2026-01-01T12:00:00'
@@ -130,6 +133,21 @@ Describe 'The capture tool never touches the lock of another owner' {
         }
     }
 
+    It 'compares the token before it copies the files' {
+        $script:LockCode | Should -Match 'throw ''The capture lock is lost\.'' \} \} -ArgumentList \$lockPath, \$lock(Token|Text)\s+(#[^\r\n]*\s+)*foreach \(\$item in Get-ChildItem'
+    }
+
+    It 'compares the token before it writes into the run folder or removes the old output' {
+        $writes = 'Set-Content|Remove-Item[^\r\n]*ui\\out'
+        $blocks = @($script:LockTry.Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true) | Where-Object { $_.Extent.Text -match $writes })
+        $blocks.Count | Should -BeGreaterThan 0
+        foreach ($b in $blocks) {
+            $check = $b.Extent.Text.IndexOf('throw ''The capture lock is lost.''')
+            $check | Should -BeGreaterThan -1
+            $check | Should -BeLessThan ([regex]::Match($b.Extent.Text, $writes).Index)
+        }
+    }
+
     It 'compares the token before it registers the scheduled task' {
         $script:LockCode | Should -Match '\.Trim\(\) -ne \$token\) \{ throw ''The capture lock is lost\.'' \}\s+Register-ScheduledTask'
     }
@@ -137,7 +155,7 @@ Describe 'The capture tool never touches the lock of another owner' {
     It 'stops the run when the lock is lost' {
         $script:LockCode | Should -Match '-match ''The capture lock is lost''\) \{ \$haveLock = \$false; \$lockLost = \$true \}'
         ([regex]::Matches($script:LockCode, 'LastWriteTime = Get-Date')).Count | Should -Be 1
-        ([regex]::Matches($script:LockCode, "throw 'The capture lock is lost\.'")).Count | Should -Be 3
+        ([regex]::Matches($script:LockCode, "throw 'The capture lock is lost\.'")).Count | Should -Be 6
     }
 
     It 'stops no task, stops no process and deletes no folder without its lock' {
