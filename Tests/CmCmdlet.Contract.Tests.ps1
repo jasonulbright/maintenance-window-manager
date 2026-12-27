@@ -28,6 +28,13 @@ BeforeAll {
 }
 
 Describe 'ConfigMgr cmdlet calls' {
+    It 'removes its stubs, so that a later file or run sees the real cmdlet' {
+        $names = New-CmStub -Name Get-CMQ306Probe
+        Test-Path -Path function:Get-CMQ306Probe | Should -BeTrue
+        Remove-CmStub -Name $names
+        Test-Path -Path function:Get-CMQ306Probe | Should -BeFalse
+    }
+
     It 'finds the ConfigMgr cmdlet calls of the module' {
         $script:Found.Count | Should -BeGreaterThan 8
     }

@@ -47,7 +47,7 @@ function New-GridFixture {
             gridTemplates = @(ConvertTo-TemplateGridRows -Templates $templates)
         }
     }
-    finally { foreach ($s in $stubs) { Remove-Item -Path "function:global:$s" -ErrorAction SilentlyContinue } }
+    finally { foreach ($s in $stubs) { Remove-Item -Path "function:$s" -ErrorAction SilentlyContinue } }
 }
 
 # Columns that a fixture cannot fill on any row, each with the reason. The grid test accepts only these.
