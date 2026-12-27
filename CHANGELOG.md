@@ -6,6 +6,7 @@
 
 - Never remove or change the capture lock of another owner.
 - Stop a guide capture that loses its lock, and keep other files.
+- Clean up without an error when the capture lock file is removed.
 
 ## [2026.12.24.0036] - 2026-12-24
 
