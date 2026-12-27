@@ -173,6 +173,12 @@ Describe 'The capture tool never touches the lock of another owner' {
         $script:LockCode | Should -Match '\[void\]\$ownIds\.Add\('
     }
 
+    It 'runs the stop step without an error when the lock file is removed' {
+        $ast = $script:LockAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$stopOwnRun' }, $true)
+        $block = $ast.Right.Expression.ScriptBlock.GetScriptBlock()
+        { & { $ErrorActionPreference = 'Stop'; & $block @() (Join-Path $TestDrive 'none.pids') 'GuideTest-no-such-task' (Join-Path $TestDrive 'removed.lock') 'this-app' } } | Should -Not -Throw
+    }
+
     It 'stops only its own processes after a lost lock, and no task when the new holder is this app' {
         $ast = $script:LockAst.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$stopOwnRun' }, $true)
         $stop = $ast.Right.Expression.ScriptBlock.GetScriptBlock()
